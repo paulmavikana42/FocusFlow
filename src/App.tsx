@@ -1,0 +1,243 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { AboutView } from './components/AboutView';
+import { BackgroundWaves } from './components/BackgroundWaves';
+import { FocusView } from './components/FocusView';
+import { LoginScreen } from './components/LoginScreen';
+import { SettingsView } from './components/SettingsView';
+import {
+  MobileHeaderAndDrawer,
+  NavTab,
+  Sidebar,
+} from './components/Sidebar';
+import { StatsView } from './components/StatsView';
+import { usePomodoroTimer } from './hooks/usePomodoroTimer';
+import { authService, AuthSession } from './services/authService';
+import {
+  DEFAULT_SETTINGS,
+  metricsService,
+  Task,
+  UserSettings,
+} from './services/metricsService';
+import { applyThemeVariables } from './utils/themes';
+
+export function App() {
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() =>
+    authService.getSession()
+  );
+  const [activeTab, setActiveTab] = useState<NavTab>('focus');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [isReady, setIsReady] = useState(false);
+  const [statsRefreshTick, setStatsRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      const [loadedSettings, , loadedTasks] = await Promise.all([
+        metricsService.getSettings(),
+        metricsService.getSessions(),
+        metricsService.getTasks(),
+      ]);
+      if (mounted) {
+        setSettings(loadedSettings);
+        setTasks(loadedTasks);
+        const firstPending = loadedTasks.find((t) => t.status === 'pending');
+        setActiveTaskId(firstPending ? firstPending.id : null);
+        applyThemeVariables(loadedSettings.theme_name, loadedSettings.dark_mode);
+        setIsReady(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    applyThemeVariables(settings.theme_name, settings.dark_mode);
+  }, [settings.theme_name, settings.dark_mode]);
+
+  const refreshTasks = useCallback(async () => {
+    const latest = await metricsService.getTasks();
+    setTasks(latest);
+  }, []);
+
+  const handleSessionRecorded = useCallback(() => {
+    setStatsRefreshTick((t) => t + 1);
+    void refreshTasks();
+  }, [refreshTasks]);
+
+  const handleCreateTask = useCallback(
+    async (title: string, estimatedPomodoros: number) => {
+      const created = await metricsService.createTask(title, estimatedPomodoros);
+      await refreshTasks();
+      setActiveTaskId(created.id);
+    },
+    [refreshTasks]
+  );
+
+  const handleCompleteTask = useCallback(
+    async (id: string) => {
+      await metricsService.updateTaskStatus(id, 'completed');
+      const latest = await metricsService.getTasks();
+      setTasks(latest);
+      setActiveTaskId((current) => {
+        if (current !== id) return current;
+        const nextPending = latest.find((t) => t.status === 'pending');
+        return nextPending ? nextPending.id : null;
+      });
+    },
+    []
+  );
+
+  const handleAbandonTask = useCallback(
+    async (id: string) => {
+      await metricsService.updateTaskStatus(id, 'abandoned');
+      const latest = await metricsService.getTasks();
+      setTasks(latest);
+      setActiveTaskId((current) => {
+        if (current !== id) return current;
+        const nextPending = latest.find((t) => t.status === 'pending');
+        return nextPending ? nextPending.id : null;
+      });
+    },
+    []
+  );
+
+  const handleSelectTask = useCallback((id: string) => {
+    setActiveTaskId((current) => (current === id ? null : id));
+  }, []);
+
+  const timer = usePomodoroTimer(settings, activeTaskId, handleSessionRecorded);
+
+  useEffect(() => {
+    if (!authSession) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        timer.togglePlayPause();
+      } else if (e.key === 'r' || e.key === 'R') {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          void timer.resetTimer();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [authSession, timer]);
+
+  const handleLogin = (email: string) => {
+    const session = authService.login(email);
+    setAuthSession(session);
+  };
+
+  const handleLogout = () => {
+    authService.logout();
+    setMobileMenuOpen(false);
+    setAuthSession(null);
+  };
+
+  if (!isReady) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[#09070F] text-sm text-[#9892AB]">
+        Chargement de FocusFlow...
+      </div>
+    );
+  }
+
+  if (!authSession) {
+    return <LoginScreen onLogin={handleLogin} themeName={settings.theme_name} />;
+  }
+
+  return (
+    <div
+      className="relative flex min-h-screen w-full flex-col md:flex-row md:pl-[88px] overflow-x-clip"
+      style={{ backgroundColor: 'var(--ff-bg)', color: 'var(--ff-text)' }}
+    >
+      {/* Barre latérale fixe sur écrans larges (md+) */}
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onLogout={handleLogout}
+        themeName={settings.theme_name}
+        userEmail={authSession.email}
+      />
+
+      {/* En-tête + tiroir hamburger sur écrans étroits (< md) */}
+      <MobileHeaderAndDrawer
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onLogout={handleLogout}
+        themeName={settings.theme_name}
+        userEmail={authSession.email}
+        isOpen={mobileMenuOpen}
+        onOpen={() => setMobileMenuOpen(true)}
+        onClose={() => setMobileMenuOpen(false)}
+      />
+
+      <main className="relative flex-1 min-w-0 flex flex-col overflow-y-auto overflow-x-hidden">
+        <BackgroundWaves
+          themeName={settings.theme_name}
+          opacity={activeTab === 'focus' ? 0.58 : 0.25}
+        />
+
+        <div className="relative z-10 flex flex-1 flex-col w-full">
+          {activeTab === 'focus' && (
+            <FocusView
+              mode={timer.mode}
+              remainingSeconds={timer.remainingSeconds}
+              totalSeconds={timer.totalSeconds}
+              isRunning={timer.isRunning}
+              hasStarted={timer.hasStarted}
+              nextPreview={timer.nextPreview}
+              themeName={settings.theme_name}
+              tasks={tasks}
+              activeTaskId={activeTaskId}
+              onTogglePlayPause={timer.togglePlayPause}
+              onReset={() => void timer.resetTimer()}
+              onSkip={() => void timer.skipSession()}
+              onSelectMode={timer.selectMode}
+              onCreateTask={handleCreateTask}
+              onSelectTask={handleSelectTask}
+              onCompleteTask={(id) => void handleCompleteTask(id)}
+              onAbandonTask={(id) => void handleAbandonTask(id)}
+            />
+          )}
+
+          {activeTab === 'stats' && (
+            <StatsView
+              themeName={settings.theme_name}
+              refreshTrigger={statsRefreshTick}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              settings={settings}
+              onSettingsSaved={(updated) => setSettings(updated)}
+            />
+          )}
+
+          {activeTab === 'about' && <AboutView themeName={settings.theme_name} />}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default App;

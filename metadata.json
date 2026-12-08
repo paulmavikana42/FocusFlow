@@ -1,0 +1,6 @@
+{
+  "name": "FocusFlow",
+  "description": "Application Pomodoro et suivi de concentration avec statistiques détaillées, historique et thèmes personnalisables.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

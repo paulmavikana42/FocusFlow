@@ -1,0 +1,59 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --ff-bg: #09070f;
+  --ff-sidebar: #0d0a16;
+  --ff-card: #120f1d;
+  --ff-card-hover: #171326;
+  --ff-input: #161224;
+  --ff-border: rgba(139, 92, 246, 0.16);
+  --ff-subtle-surface: rgba(255, 255, 255, 0.03);
+  --ff-track: rgba(148, 143, 168, 0.14);
+  --ff-text: #f8fafc;
+  --ff-text-muted: #9892ab;
+  --ff-tooltip-bg: #1e1930;
+  --ff-tooltip-text: #ffffff;
+  --ff-accent: #7c3aed;
+  --ff-accent-light: #8b5cf6;
+  --ff-accent-soft: rgba(124, 58, 237, 0.18);
+  --ff-accent-glow: rgba(124, 58, 237, 0.45);
+  --ff-wave-1: #4c1d95;
+  --ff-wave-2: #7c3aed;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.45);
+}
