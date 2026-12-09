@@ -89,6 +89,56 @@ export const authService = {
     return fallbackSession;
   },
 
+
+  async signup(email: string, password?: string): Promise<AuthSession | null> {
+    const cleanEmail = email.trim();
+
+    if (!cleanEmail) {
+      throw new Error('Veuillez saisir votre adresse e-mail.');
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      if (!password) {
+        throw new Error('Veuillez saisir un mot de passe.');
+      }
+      if (password.length < 6) {
+        throw new Error('Le mot de passe doit contenir au moins 6 caractères.');
+      }
+
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          emailRedirectTo: `${window.location.origin}/`,
+        },
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (data.session) {
+        const mapped = mapSupabaseSession(data.session) ?? {
+          userId: data.user?.id,
+          email: data.user?.email ?? cleanEmail,
+          loggedInAt: new Date().toISOString(),
+        };
+        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(mapped));
+        return mapped;
+      }
+
+      return null;
+    }
+
+    const fallbackSession: AuthSession = {
+      userId: `local_${Date.now()}`,
+      email: cleanEmail,
+      loggedInAt: new Date().toISOString(),
+    };
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(fallbackSession));
+    return fallbackSession;
+  },
+  
   async resetPassword(email: string): Promise<void> {
     const cleanEmail = email.trim();
     if (!cleanEmail) {

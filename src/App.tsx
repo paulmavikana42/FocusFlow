@@ -21,9 +21,8 @@ import {
 import { applyThemeVariables } from './utils/themes';
 
 export function App() {
-  const [authSession, setAuthSession] = useState<AuthSession | null>(() =>
-    authService.getSession()
-  );
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [isAuthChecking, setIsAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('focus');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
@@ -32,27 +31,60 @@ export function App() {
   const [isReady, setIsReady] = useState(false);
   const [statsRefreshTick, setStatsRefreshTick] = useState(0);
 
+  const loadUserData = useCallback(async () => {
+    setIsReady(false);
+    const [loadedSettings, , loadedTasks] = await Promise.all([
+      metricsService.getSettings(),
+      metricsService.getSessions(),
+      metricsService.getTasks(),
+    ]);
+    setSettings(loadedSettings);
+    setTasks(loadedTasks);
+    const firstPending = loadedTasks.find((t) => t.status === 'pending');
+    setActiveTaskId(firstPending ? firstPending.id : null);
+    setStatsRefreshTick((t) => t + 1);
+    applyThemeVariables(loadedSettings.theme_name, loadedSettings.dark_mode);
+    setIsReady(true);
+  }, []);
+
   useEffect(() => {
     let mounted = true;
+
     void (async () => {
-      const [loadedSettings, , loadedTasks] = await Promise.all([
-        metricsService.getSettings(),
-        metricsService.getSessions(),
-        metricsService.getTasks(),
-      ]);
-      if (mounted) {
-        setSettings(loadedSettings);
-        setTasks(loadedTasks);
-        const firstPending = loadedTasks.find((t) => t.status === 'pending');
-        setActiveTaskId(firstPending ? firstPending.id : null);
-        applyThemeVariables(loadedSettings.theme_name, loadedSettings.dark_mode);
-        setIsReady(true);
+      const existingSession = await authService.getSession();
+      if (!mounted) return;
+      setAuthSession(existingSession);
+      setIsAuthChecking(false);
+    })();
+
+    const unsubscribe = authService.onAuthStateChange((nextSession) => {
+      if (!mounted) return;
+      setAuthSession(nextSession);
+      if (!nextSession) {
+        setTasks([]);
+        setActiveTaskId(null);
+        setSettings(DEFAULT_SETTINGS);
+        setIsReady(false);
       }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authSession) return;
+    let mounted = true;
+    void (async () => {
+      await loadUserData();
+      if (!mounted) return;
     })();
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [authSession, loadUserData]);
 
   useEffect(() => {
     applyThemeVariables(settings.theme_name, settings.dark_mode);
@@ -77,33 +109,27 @@ export function App() {
     [refreshTasks]
   );
 
-  const handleCompleteTask = useCallback(
-    async (id: string) => {
-      await metricsService.updateTaskStatus(id, 'completed');
-      const latest = await metricsService.getTasks();
-      setTasks(latest);
-      setActiveTaskId((current) => {
-        if (current !== id) return current;
-        const nextPending = latest.find((t) => t.status === 'pending');
-        return nextPending ? nextPending.id : null;
-      });
-    },
-    []
-  );
+  const handleCompleteTask = useCallback(async (id: string) => {
+    await metricsService.updateTaskStatus(id, 'completed');
+    const latest = await metricsService.getTasks();
+    setTasks(latest);
+    setActiveTaskId((current) => {
+      if (current !== id) return current;
+      const nextPending = latest.find((t) => t.status === 'pending');
+      return nextPending ? nextPending.id : null;
+    });
+  }, []);
 
-  const handleAbandonTask = useCallback(
-    async (id: string) => {
-      await metricsService.updateTaskStatus(id, 'abandoned');
-      const latest = await metricsService.getTasks();
-      setTasks(latest);
-      setActiveTaskId((current) => {
-        if (current !== id) return current;
-        const nextPending = latest.find((t) => t.status === 'pending');
-        return nextPending ? nextPending.id : null;
-      });
-    },
-    []
-  );
+  const handleAbandonTask = useCallback(async (id: string) => {
+    await metricsService.updateTaskStatus(id, 'abandoned');
+    const latest = await metricsService.getTasks();
+    setTasks(latest);
+    setActiveTaskId((current) => {
+      if (current !== id) return current;
+      const nextPending = latest.find((t) => t.status === 'pending');
+      return nextPending ? nextPending.id : null;
+    });
+  }, []);
 
   const handleSelectTask = useCallback((id: string) => {
     setActiveTaskId((current) => (current === id ? null : id));
@@ -141,16 +167,40 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [authSession, timer]);
 
-  const handleLogin = (email: string) => {
-    const session = authService.login(email);
-    setAuthSession(session);
-  };
+  const handleAuthSuccess = useCallback(
+    async (session: AuthSession) => {
+      setAuthSession(session);
+      await loadUserData();
+    },
+    [loadUserData]
+  );
 
-  const handleLogout = () => {
-    authService.logout();
+  const handleLogout = useCallback(async () => {
     setMobileMenuOpen(false);
+    await authService.logout();
     setAuthSession(null);
-  };
+    setTasks([]);
+    setActiveTaskId(null);
+    setSettings(DEFAULT_SETTINGS);
+    setIsReady(false);
+  }, []);
+
+  if (isAuthChecking) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[#09070F] text-sm text-[#9892AB]">
+        Chargement de FocusFlow...
+      </div>
+    );
+  }
+
+  if (!authSession) {
+    return (
+      <LoginScreen
+        onSuccess={(session) => void handleAuthSuccess(session)}
+        themeName={settings.theme_name}
+      />
+    );
+  }
 
   if (!isReady) {
     return (
@@ -160,29 +210,23 @@ export function App() {
     );
   }
 
-  if (!authSession) {
-    return <LoginScreen onLogin={handleLogin} themeName={settings.theme_name} />;
-  }
-
   return (
     <div
       className="relative flex min-h-screen w-full flex-col md:flex-row md:pl-[88px] overflow-x-clip"
       style={{ backgroundColor: 'var(--ff-bg)', color: 'var(--ff-text)' }}
     >
-      {/* Barre latérale fixe sur écrans larges (md+) */}
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onLogout={handleLogout}
+        onLogout={() => void handleLogout()}
         themeName={settings.theme_name}
         userEmail={authSession.email}
       />
 
-      {/* En-tête + tiroir hamburger sur écrans étroits (< md) */}
       <MobileHeaderAndDrawer
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onLogout={handleLogout}
+        onLogout={() => void handleLogout()}
         themeName={settings.theme_name}
         userEmail={authSession.email}
         isOpen={mobileMenuOpen}
