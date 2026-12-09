@@ -25,22 +25,63 @@ import {
 import { notificationService } from './services/notificationService';
 import { applyThemeVariables } from './utils/themes';
 
+function getInitialBootstrapState() {
+  const cachedSession = authService.getCachedSession();
+  if (!cachedSession) {
+    return {
+      session: null as AuthSession | null,
+      settings: DEFAULT_SETTINGS,
+      sessions: [] as ReturnType<typeof metricsService.getCachedSessions>,
+      tasks: [] as Task[],
+      activeTaskId: null as string | null,
+      ready: false,
+    };
+  }
+
+  const cachedSettings = metricsService.getCachedSettings();
+  const cachedSessions = metricsService.getCachedSessions();
+  const cachedTasks = metricsService.getCachedTasks();
+  const persistedTaskId = getPersistedActiveTaskId();
+  const persistedPending = persistedTaskId
+    ? cachedTasks.find((t) => t.id === persistedTaskId && t.status === 'pending')
+    : undefined;
+  const firstPending = cachedTasks.find((t) => t.status === 'pending');
+
+  return {
+    session: cachedSession,
+    settings: cachedSettings,
+    sessions: cachedSessions,
+    tasks: cachedTasks,
+    activeTaskId: persistedPending ? persistedPending.id : firstPending ? firstPending.id : null,
+    ready: true,
+  };
+}
+
 export function App() {
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
-  const [isAuthChecking, setIsAuthChecking] = useState(true);
+  const [bootstrap] = useState(getInitialBootstrapState);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(bootstrap.session);
+  const [isAuthChecking, setIsAuthChecking] = useState(!bootstrap.session);
   const [activeTab, setActiveTab] = useState<NavTab>('focus');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [isReady, setIsReady] = useState(false);
+  const [settings, setSettings] = useState<UserSettings>(bootstrap.settings);
+  const [tasks, setTasks] = useState<Task[]>(bootstrap.tasks);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(bootstrap.activeTaskId);
+  const [isReady, setIsReady] = useState(bootstrap.ready);
   const [statsRefreshTick, setStatsRefreshTick] = useState(0);
-  const loadedIdentityRef = useRef<string | null>(null);
+  const loadedIdentityRef = useRef<string | null>(
+    bootstrap.session ? bootstrap.session.userId ?? bootstrap.session.email : null
+  );
   const inFlightBgSyncRef = useRef(false);
   const lastBgSyncAtRef = useRef(0);
-  const settingsSnapshotRef = useRef('');
-  const sessionsSnapshotRef = useRef('');
-  const tasksSnapshotRef = useRef('');
+  const settingsSnapshotRef = useRef(
+    bootstrap.ready ? JSON.stringify(bootstrap.settings) : ''
+  );
+  const sessionsSnapshotRef = useRef(
+    bootstrap.ready ? JSON.stringify(bootstrap.sessions) : ''
+  );
+  const tasksSnapshotRef = useRef(
+    bootstrap.ready ? JSON.stringify(bootstrap.tasks) : ''
+  );
 
   const loadUserData = useCallback(async (showLoader = true) => {
     if (showLoader) {
@@ -74,7 +115,15 @@ export function App() {
     void (async () => {
       const existingSession = await authService.getSession();
       if (!mounted) return;
-      setAuthSession(existingSession);
+      setAuthSession((prev) => {
+        if (!existingSession) return null;
+        const prevIdentity = prev ? prev.userId ?? prev.email : null;
+        const nextIdentity = existingSession.userId ?? existingSession.email;
+        if (prev && prevIdentity === nextIdentity) {
+          return prev;
+        }
+        return existingSession;
+      });
       setIsAuthChecking(false);
     })();
 
@@ -180,9 +229,11 @@ export function App() {
     void loadUserData(true);
   }, [sessionIdentity, loadUserData]);
 
-  // Automatic fluid sync on reconnect, OS wake, focus, visibility, Realtime & light polling
+  // Automatic fluid sync on startup (when booted from cache), reconnect, OS wake, focus, visibility, Realtime & light polling
   useEffect(() => {
     if (!sessionIdentity) return;
+
+    void syncAllInBackground(true);
 
     let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
     const handleOnline = () => void syncAllInBackground(true);
@@ -242,31 +293,37 @@ export function App() {
     applyThemeVariables(settings.theme_name, settings.dark_mode);
   }, [settings.theme_name, settings.dark_mode]);
 
-  const refreshTasks = useCallback(async () => {
-    const latest = await metricsService.getTasks();
-    tasksSnapshotRef.current = JSON.stringify(latest);
-    setTasks(latest);
+  const syncTasksFromCache = useCallback(() => {
+    const cached = metricsService.getCachedTasks();
+    tasksSnapshotRef.current = JSON.stringify(cached);
+    setTasks(cached);
+    return cached;
   }, []);
 
   const handleSessionRecorded = useCallback(() => {
+    sessionsSnapshotRef.current = JSON.stringify(metricsService.getCachedSessions());
     setStatsRefreshTick((t) => t + 1);
-    void refreshTasks();
-  }, [refreshTasks]);
+    syncTasksFromCache();
+  }, [syncTasksFromCache]);
 
   const handleCreateTask = useCallback(
     async (title: string, estimatedPomodoros: number) => {
-      const created = await metricsService.createTask(title, estimatedPomodoros);
-      await refreshTasks();
+      const pending = metricsService.createTask(title, estimatedPomodoros);
+      const cached = syncTasksFromCache();
+      if (cached.length > 0) {
+        setActiveTaskId(cached[0].id);
+      }
+      const created = await pending;
+      syncTasksFromCache();
       setActiveTaskId(created.id);
     },
-    [refreshTasks]
+    [syncTasksFromCache]
   );
 
   const handleCompleteTask = useCallback(async (id: string) => {
     const targetTask = tasks.find((t) => t.id === id);
-    await metricsService.updateTaskStatus(id, 'completed');
-    const latest = await metricsService.getTasks();
-    setTasks(latest);
+    const pending = metricsService.updateTaskStatus(id, 'completed');
+    const latest = syncTasksFromCache();
     setActiveTaskId((current) => {
       if (current !== id) return current;
       const nextPending = latest.find((t) => t.status === 'pending');
@@ -275,13 +332,15 @@ export function App() {
     if (targetTask) {
       void notificationService.notifyTaskCompleted(targetTask.title);
     }
-  }, [tasks]);
+    await pending;
+    syncTasksFromCache();
+    setStatsRefreshTick((t) => t + 1);
+  }, [tasks, syncTasksFromCache]);
 
   const handleAbandonTask = useCallback(async (id: string) => {
     const targetTask = tasks.find((t) => t.id === id);
-    await metricsService.updateTaskStatus(id, 'abandoned');
-    const latest = await metricsService.getTasks();
-    setTasks(latest);
+    const pending = metricsService.updateTaskStatus(id, 'abandoned');
+    const latest = syncTasksFromCache();
     setActiveTaskId((current) => {
       if (current !== id) return current;
       const nextPending = latest.find((t) => t.status === 'pending');
@@ -290,7 +349,10 @@ export function App() {
     if (targetTask) {
       void notificationService.notifyTaskAbandoned(targetTask.title);
     }
-  }, [tasks]);
+    await pending;
+    syncTasksFromCache();
+    setStatsRefreshTick((t) => t + 1);
+  }, [tasks, syncTasksFromCache]);
 
   const handleSelectTask = useCallback((id: string) => {
     setActiveTaskId((current) => (current === id ? null : id));
@@ -448,7 +510,10 @@ export function App() {
           {activeTab === 'settings' && (
             <SettingsView
               settings={settings}
-              onSettingsSaved={(updated) => setSettings(updated)}
+              onSettingsSaved={(updated) => {
+                settingsSnapshotRef.current = JSON.stringify(updated);
+                setSettings(updated);
+              }}
             />
           )}
 

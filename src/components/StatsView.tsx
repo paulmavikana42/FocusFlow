@@ -58,12 +58,20 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const [statsPeriod, setStatsPeriod] = useState<StatsPeriod>('day');
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriod>('30d');
 
-  const [overview, setOverview] = useState<StatsOverview | null>(null);
-  const [history, setHistory] = useState<HistoryOverview | null>(null);
-  const [taskHistory, setTaskHistory] = useState<Task[]>([]);
+  const [overview, setOverview] = useState<StatsOverview>(() =>
+    metricsService.getCachedStatsOverview('day')
+  );
+  const [history, setHistory] = useState<HistoryOverview>(() =>
+    metricsService.getCachedHistoryOverview('30d')
+  );
+  const [taskHistory, setTaskHistory] = useState<Task[]>(() =>
+    metricsService.getCachedTaskHistory('30d')
+  );
   const [taskFilter, setTaskFilter] = useState<'all' | 'completed' | 'abandoned'>('all');
   const [activeBarIdx, setActiveBarIdx] = useState<number | null>(null);
   const [activeCurveIdx, setActiveCurveIdx] = useState<number | null>(null);
+  const prevStatsPeriodRef = useRef<StatsPeriod>(statsPeriod);
+  const prevHistoryPeriodRef = useRef<HistoryPeriod>(historyPeriod);
 
   const [aiInsights, setAiInsights] = useState<AIInsights | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -90,33 +98,20 @@ export const StatsView: React.FC<StatsViewProps> = ({
   };
 
   useEffect(() => {
-    let mounted = true;
-    void metricsService.getStatsOverview(statsPeriod).then((data) => {
-      if (mounted) {
-        setOverview(data);
-        setActiveBarIdx(null);
-      }
-    });
-    return () => {
-      mounted = false;
-    };
+    setOverview(metricsService.getCachedStatsOverview(statsPeriod));
+    if (prevStatsPeriodRef.current !== statsPeriod) {
+      prevStatsPeriodRef.current = statsPeriod;
+      setActiveBarIdx(null);
+    }
   }, [statsPeriod, refreshTrigger]);
 
   useEffect(() => {
-    let mounted = true;
-    void Promise.all([
-      metricsService.getHistoryOverview(historyPeriod),
-      metricsService.getTaskHistory(historyPeriod),
-    ]).then(([historyData, tasksData]) => {
-      if (mounted) {
-        setHistory(historyData);
-        setTaskHistory(tasksData);
-        setActiveCurveIdx(null);
-      }
-    });
-    return () => {
-      mounted = false;
-    };
+    setHistory(metricsService.getCachedHistoryOverview(historyPeriod));
+    setTaskHistory(metricsService.getCachedTaskHistory(historyPeriod));
+    if (prevHistoryPeriodRef.current !== historyPeriod) {
+      prevHistoryPeriodRef.current = historyPeriod;
+      setActiveCurveIdx(null);
+    }
   }, [historyPeriod, refreshTrigger]);
 
   const maxBarMinutes = useMemo(() => {

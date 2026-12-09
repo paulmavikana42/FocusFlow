@@ -170,6 +170,9 @@ function getLocalDateKey(date: Date): string {
 
 async function getCurrentUserId(): Promise<string | null> {
   if (!isSupabaseConfigured || !supabase) return null;
+  if (!isOnline()) {
+    return authService.getCachedSession()?.userId ?? null;
+  }
   try {
     const { data, error } = await supabase.auth.getSession();
     if (!error && data.session?.user?.id) {
@@ -593,7 +596,382 @@ function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
   };
 }
 
+function buildTaskHistory(tasks: Task[], period: HistoryPeriod): Task[] {
+  const now = new Date();
+  now.setHours(23, 59, 59, 999);
+
+  const daysCount =
+    period === '7d' ? 7 : period === '30d' ? 30 : period === '12m' ? 365 : 9999;
+
+  const cutoff = new Date(now);
+  if (daysCount < 9999) {
+    cutoff.setDate(now.getDate() - (daysCount - 1));
+    cutoff.setHours(0, 0, 0, 0);
+  } else {
+    cutoff.setFullYear(2000, 0, 1);
+    cutoff.setHours(0, 0, 0, 0);
+  }
+
+  return tasks
+    .filter((t) => {
+      if (t.status !== 'completed' && t.status !== 'abandoned') return false;
+      const refTime = new Date(t.completed_at ?? t.created_at).getTime();
+      return refTime >= cutoff.getTime();
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.completed_at ?? a.created_at).getTime();
+      const tb = new Date(b.completed_at ?? b.created_at).getTime();
+      return tb - ta;
+    });
+}
+
+function buildStatsOverview(
+  sessions: PomodoroSession[],
+  settings: UserSettings,
+  period: StatsPeriod
+): StatsOverview {
+  const now = new Date();
+  const todayKey = getLocalDateKey(now);
+
+  const startOfPeriod = new Date(now);
+  startOfPeriod.setHours(0, 0, 0, 0);
+  if (period === 'week') {
+    startOfPeriod.setDate(now.getDate() - 6);
+  } else if (period === 'month') {
+    startOfPeriod.setDate(now.getDate() - 29);
+  } else if (period === 'year') {
+    startOfPeriod.setFullYear(now.getFullYear() - 1);
+  }
+
+  const filtered = sessions.filter((s) => {
+    const d = new Date(s.completed_at);
+    if (period === 'day') {
+      return getLocalDateKey(d) === todayKey;
+    }
+    return d.getTime() >= startOfPeriod.getTime();
+  });
+
+  const focusSessions = filtered.filter((s) => s.session_type === 'focus');
+  const breakSessions = filtered.filter((s) => s.session_type !== 'focus');
+
+  const completedSessions = focusSessions.filter((s) => s.status === 'completed').length;
+  const focusedSeconds = focusSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
+  const breakSeconds = breakSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
+
+  const successRate =
+    focusSessions.length > 0
+      ? Math.round((completedSessions / focusSessions.length) * 100)
+      : 0;
+
+  const totalActiveSeconds = focusedSeconds + breakSeconds;
+  const focusPercentage =
+    totalActiveSeconds > 0 ? Math.round((focusedSeconds / totalActiveSeconds) * 100) : 100;
+  const breakPercentage = totalActiveSeconds > 0 ? 100 - focusPercentage : 0;
+
+  const todayCompletedSessions = sessions.filter(
+    (s) =>
+      s.session_type === 'focus' &&
+      s.status === 'completed' &&
+      getLocalDateKey(new Date(s.completed_at)) === todayKey
+  ).length;
+
+  let progressionBars: StatsBarPoint[] = [];
+
+  if (period === 'day') {
+    const hourMap = new Map<number, number>();
+    for (let h = 8; h <= 20; h++) hourMap.set(h, 0);
+    for (const s of focusSessions) {
+      const h = new Date(s.completed_at).getHours();
+      const clamped = Math.max(8, Math.min(20, h));
+      hourMap.set(clamped, (hourMap.get(clamped) ?? 0) + Math.round(s.actual_seconds / 60));
+    }
+    progressionBars = Array.from(hourMap.entries()).map(([h, minutes]) => ({
+      label: `${String(h).padStart(2, '0')}h`,
+      minutes,
+    }));
+  } else if (period === 'week') {
+    const daysShort = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - offset);
+      const key = getLocalDateKey(d);
+      const mins = focusSessions
+        .filter((s) => getLocalDateKey(new Date(s.completed_at)) === key)
+        .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
+      progressionBars.push({
+        label: daysShort[d.getDay()],
+        minutes: mins,
+      });
+    }
+  } else if (period === 'month') {
+    for (let i = 9; i >= 0; i--) {
+      const end = new Date(now);
+      end.setDate(now.getDate() - i * 3);
+      const start = new Date(end);
+      start.setDate(end.getDate() - 2);
+      start.setHours(0, 0, 0, 0);
+      end.setHours(23, 59, 59, 999);
+      const mins = focusSessions
+        .filter((s) => {
+          const t = new Date(s.completed_at).getTime();
+          return t >= start.getTime() && t <= end.getTime();
+        })
+        .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
+      progressionBars.push({
+        label: `${end.getDate()}/${end.getMonth() + 1}`,
+        minutes: mins,
+      });
+    }
+  } else {
+    const monthsShort = [
+      'Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
+      'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc',
+    ];
+    for (let mOffset = 11; mOffset >= 0; mOffset--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
+      const mins = focusSessions
+        .filter((s) => {
+          const sd = new Date(s.completed_at);
+          return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
+        })
+        .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
+      progressionBars.push({
+        label: monthsShort[d.getMonth()],
+        minutes: mins,
+      });
+    }
+  }
+
+  return {
+    completedSessions,
+    focusedSeconds,
+    successRate,
+    currentStreak: calculateStreak(sessions),
+    dailyGoalSessions: settings.daily_goal_sessions,
+    todayCompletedSessions,
+    focusPercentage,
+    breakPercentage,
+    progressionBars,
+  };
+}
+
+function buildHistoryOverview(
+  sessions: PomodoroSession[],
+  period: HistoryPeriod
+): HistoryOverview {
+  const now = new Date();
+  now.setHours(23, 59, 59, 999);
+
+  const daysCount =
+    period === '7d' ? 7 : period === '30d' ? 30 : period === '12m' ? 365 : 9999;
+
+  const cutoff = new Date(now);
+  if (daysCount < 9999) {
+    cutoff.setDate(now.getDate() - (daysCount - 1));
+    cutoff.setHours(0, 0, 0, 0);
+  } else {
+    cutoff.setFullYear(2000, 0, 1);
+    cutoff.setHours(0, 0, 0, 0);
+  }
+
+  const prevCutoff = new Date(cutoff);
+  if (daysCount < 9999) {
+    prevCutoff.setDate(cutoff.getDate() - daysCount);
+    prevCutoff.setHours(0, 0, 0, 0);
+  }
+
+  const focusSessions = sessions.filter((s) => s.session_type === 'focus');
+  const inPeriod = focusSessions.filter(
+    (s) => new Date(s.completed_at).getTime() >= cutoff.getTime()
+  );
+
+  let baselineCurrSessions = inPeriod;
+  let inPrevPeriod: PomodoroSession[] = [];
+
+  if (daysCount < 9999) {
+    inPrevPeriod = focusSessions.filter((s) => {
+      const t = new Date(s.completed_at).getTime();
+      return t >= prevCutoff.getTime() && t < cutoff.getTime();
+    });
+  } else if (inPeriod.length > 0) {
+    const timestamps = inPeriod.map((s) => new Date(s.completed_at).getTime());
+    const minT = Math.min(...timestamps);
+    const maxT = Math.max(...timestamps);
+    if (maxT - minT >= 24 * 60 * 60 * 1000) {
+      const midT = minT + (maxT - minT) / 2;
+      baselineCurrSessions = inPeriod.filter(
+        (s) => new Date(s.completed_at).getTime() >= midT
+      );
+      inPrevPeriod = inPeriod.filter(
+        (s) => new Date(s.completed_at).getTime() < midT
+      );
+    }
+  }
+
+  const totalSessions = inPeriod.filter((s) => s.status === 'completed').length;
+  const totalFocusedSeconds = inPeriod.reduce((sum, s) => sum + s.actual_seconds, 0);
+  const successRate =
+    inPeriod.length > 0 ? Math.round((totalSessions / inPeriod.length) * 100) : 0;
+
+  const currBaselineCompleted = baselineCurrSessions.filter(
+    (s) => s.status === 'completed'
+  ).length;
+  const currBaselineSeconds = baselineCurrSessions.reduce(
+    (sum, s) => sum + s.actual_seconds,
+    0
+  );
+  const currBaselineRate =
+    baselineCurrSessions.length > 0
+      ? Math.round((currBaselineCompleted / baselineCurrSessions.length) * 100)
+      : 0;
+
+  const prevTotalSessions = inPrevPeriod.filter((s) => s.status === 'completed').length;
+  const prevTotalFocusedSeconds = inPrevPeriod.reduce(
+    (sum, s) => sum + s.actual_seconds,
+    0
+  );
+  const prevSuccessRate =
+    inPrevPeriod.length > 0
+      ? Math.round((prevTotalSessions / inPrevPeriod.length) * 100)
+      : 0;
+
+  const hasPreviousData = inPrevPeriod.length > 0;
+
+  const sessionsDeltaPercent = computeDeltaPercent(
+    currBaselineCompleted,
+    prevTotalSessions
+  );
+  const focusedDeltaPercent = computeDeltaPercent(
+    currBaselineSeconds,
+    prevTotalFocusedSeconds
+  );
+  const successRateDeltaPercent = currBaselineRate - prevSuccessRate;
+
+  const chartPoints: HistoryPoint[] = [];
+  const dailySecondsMap = new Map<string, { date: Date; seconds: number }>();
+
+  if (period === '7d' || period === '30d') {
+    const spanDays = period === '7d' ? 7 : 30;
+    for (let offset = spanDays - 1; offset >= 0; offset--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - offset);
+      const key = getLocalDateKey(d);
+      const daySec = inPeriod
+        .filter((s) => getLocalDateKey(new Date(s.completed_at)) === key)
+        .reduce((sum, s) => sum + s.actual_seconds, 0);
+
+      dailySecondsMap.set(key, { date: d, seconds: daySec });
+      chartPoints.push({
+        dateKey: key,
+        label: formatAxisDate(d),
+        tooltipDate: formatFrenchShortDate(d),
+        minutes: Math.round(daySec / 60),
+      });
+    }
+  } else if (period === '12m') {
+    const monthsShort = [
+      'Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
+      'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc',
+    ];
+    for (let mOffset = 11; mOffset >= 0; mOffset--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
+      const monthSessions = inPeriod.filter((s) => {
+        const sd = new Date(s.completed_at);
+        return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
+      });
+      const monthSec = monthSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+      chartPoints.push({
+        dateKey: key,
+        label: `${monthsShort[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`,
+        tooltipDate: `${monthsShort[d.getMonth()]} ${d.getFullYear()}`,
+        minutes: Math.round(monthSec / 60),
+      });
+    }
+
+    for (const s of inPeriod) {
+      const d = new Date(s.completed_at);
+      const key = getLocalDateKey(d);
+      const prev = dailySecondsMap.get(key);
+      dailySecondsMap.set(key, {
+        date: prev?.date ?? new Date(d.getFullYear(), d.getMonth(), d.getDate()),
+        seconds: (prev?.seconds ?? 0) + s.actual_seconds,
+      });
+    }
+  } else {
+    for (const s of inPeriod) {
+      const d = new Date(s.completed_at);
+      const key = getLocalDateKey(d);
+      const prev = dailySecondsMap.get(key);
+      dailySecondsMap.set(key, {
+        date: prev?.date ?? new Date(d.getFullYear(), d.getMonth(), d.getDate()),
+        seconds: (prev?.seconds ?? 0) + s.actual_seconds,
+      });
+    }
+
+    const sortedKeys = Array.from(dailySecondsMap.keys()).sort();
+    for (const key of sortedKeys) {
+      const entry = dailySecondsMap.get(key)!;
+      chartPoints.push({
+        dateKey: key,
+        label: formatAxisDate(entry.date),
+        tooltipDate: formatFrenchShortDate(entry.date),
+        minutes: Math.round(entry.seconds / 60),
+      });
+    }
+  }
+
+  const topDays: TopDay[] = Array.from(dailySecondsMap.values())
+    .filter((item) => item.seconds > 0)
+    .sort((a, b) => b.seconds - a.seconds)
+    .slice(0, 3)
+    .map((item) => ({
+      dateLabel: formatFrenchShortDate(item.date),
+      minutes: Math.round(item.seconds / 60),
+    }));
+
+  return {
+    totalSessions,
+    totalFocusedSeconds,
+    successRate,
+    prevTotalSessions,
+    prevTotalFocusedSeconds,
+    prevSuccessRate,
+    hasPreviousData,
+    sessionsDeltaPercent,
+    focusedDeltaPercent,
+    successRateDeltaPercent,
+    chartPoints,
+    topDays,
+  };
+}
+
 export const metricsService = {
+  getCachedSettings(): UserSettings {
+    return readLocalSettings();
+  },
+
+  getCachedSessions(): PomodoroSession[] {
+    return readLocalSessions();
+  },
+
+  getCachedTasks(): Task[] {
+    return readLocalTasks();
+  },
+
+  getCachedTaskHistory(period: HistoryPeriod): Task[] {
+    return buildTaskHistory(readLocalTasks(), period);
+  },
+
+  getCachedStatsOverview(period: StatsPeriod): StatsOverview {
+    return buildStatsOverview(readLocalSessions(), readLocalSettings(), period);
+  },
+
+  getCachedHistoryOverview(period: HistoryPeriod): HistoryOverview {
+    return buildHistoryOverview(readLocalSessions(), period);
+  },
+
   getPendingSyncCount(): number {
     return readSyncQueue().length;
   },
@@ -1360,32 +1738,7 @@ export const metricsService = {
 
   async getTaskHistory(period: HistoryPeriod): Promise<Task[]> {
     const tasks = await this.getTasks();
-    const now = new Date();
-    now.setHours(23, 59, 59, 999);
-
-    const daysCount =
-      period === '7d' ? 7 : period === '30d' ? 30 : period === '12m' ? 365 : 9999;
-
-    const cutoff = new Date(now);
-    if (daysCount < 9999) {
-      cutoff.setDate(now.getDate() - (daysCount - 1));
-      cutoff.setHours(0, 0, 0, 0);
-    } else {
-      cutoff.setFullYear(2000, 0, 1);
-      cutoff.setHours(0, 0, 0, 0);
-    }
-
-    return tasks
-      .filter((t) => {
-        if (t.status !== 'completed' && t.status !== 'abandoned') return false;
-        const refTime = new Date(t.completed_at ?? t.created_at).getTime();
-        return refTime >= cutoff.getTime();
-      })
-      .sort((a, b) => {
-        const ta = new Date(a.completed_at ?? a.created_at).getTime();
-        const tb = new Date(b.completed_at ?? b.created_at).getTime();
-        return tb - ta;
-      });
+    return buildTaskHistory(tasks, period);
   },
 
   async generateAIInsights(): Promise<AIInsights> {
@@ -1447,320 +1800,12 @@ export const metricsService = {
       this.getSessions(),
       this.getSettings(),
     ]);
-
-    const now = new Date();
-    const todayKey = getLocalDateKey(now);
-
-    const startOfPeriod = new Date(now);
-    startOfPeriod.setHours(0, 0, 0, 0);
-    if (period === 'week') {
-      startOfPeriod.setDate(now.getDate() - 6);
-    } else if (period === 'month') {
-      startOfPeriod.setDate(now.getDate() - 29);
-    } else if (period === 'year') {
-      startOfPeriod.setFullYear(now.getFullYear() - 1);
-    }
-
-    const filtered = sessions.filter((s) => {
-      const d = new Date(s.completed_at);
-      if (period === 'day') {
-        return getLocalDateKey(d) === todayKey;
-      }
-      return d.getTime() >= startOfPeriod.getTime();
-    });
-
-    const focusSessions = filtered.filter((s) => s.session_type === 'focus');
-    const breakSessions = filtered.filter((s) => s.session_type !== 'focus');
-
-    const completedSessions = focusSessions.filter((s) => s.status === 'completed').length;
-    const focusedSeconds = focusSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
-    const breakSeconds = breakSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
-
-    const successRate =
-      focusSessions.length > 0
-        ? Math.round((completedSessions / focusSessions.length) * 100)
-        : 0;
-
-    const totalActiveSeconds = focusedSeconds + breakSeconds;
-    const focusPercentage =
-      totalActiveSeconds > 0 ? Math.round((focusedSeconds / totalActiveSeconds) * 100) : 100;
-    const breakPercentage = totalActiveSeconds > 0 ? 100 - focusPercentage : 0;
-
-    const todayCompletedSessions = sessions.filter(
-      (s) =>
-        s.session_type === 'focus' &&
-        s.status === 'completed' &&
-        getLocalDateKey(new Date(s.completed_at)) === todayKey
-    ).length;
-
-    let progressionBars: StatsBarPoint[] = [];
-
-    if (period === 'day') {
-      const hourMap = new Map<number, number>();
-      for (let h = 8; h <= 20; h++) hourMap.set(h, 0);
-      for (const s of focusSessions) {
-        const h = new Date(s.completed_at).getHours();
-        const clamped = Math.max(8, Math.min(20, h));
-        hourMap.set(clamped, (hourMap.get(clamped) ?? 0) + Math.round(s.actual_seconds / 60));
-      }
-      progressionBars = Array.from(hourMap.entries()).map(([h, minutes]) => ({
-        label: `${String(h).padStart(2, '0')}h`,
-        minutes,
-      }));
-    } else if (period === 'week') {
-      const daysShort = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
-      for (let offset = 6; offset >= 0; offset--) {
-        const d = new Date(now);
-        d.setDate(now.getDate() - offset);
-        const key = getLocalDateKey(d);
-        const mins = focusSessions
-          .filter((s) => getLocalDateKey(new Date(s.completed_at)) === key)
-          .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
-        progressionBars.push({
-          label: daysShort[d.getDay()],
-          minutes: mins,
-        });
-      }
-    } else if (period === 'month') {
-      for (let i = 9; i >= 0; i--) {
-        const end = new Date(now);
-        end.setDate(now.getDate() - i * 3);
-        const start = new Date(end);
-        start.setDate(end.getDate() - 2);
-        start.setHours(0, 0, 0, 0);
-        end.setHours(23, 59, 59, 999);
-        const mins = focusSessions
-          .filter((s) => {
-            const t = new Date(s.completed_at).getTime();
-            return t >= start.getTime() && t <= end.getTime();
-          })
-          .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
-        progressionBars.push({
-          label: `${end.getDate()}/${end.getMonth() + 1}`,
-          minutes: mins,
-        });
-      }
-    } else {
-      const monthsShort = [
-        'Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
-        'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc',
-      ];
-      for (let mOffset = 11; mOffset >= 0; mOffset--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
-        const mins = focusSessions
-          .filter((s) => {
-            const sd = new Date(s.completed_at);
-            return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
-          })
-          .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
-        progressionBars.push({
-          label: monthsShort[d.getMonth()],
-          minutes: mins,
-        });
-      }
-    }
-
-    return {
-      completedSessions,
-      focusedSeconds,
-      successRate,
-      currentStreak: calculateStreak(sessions),
-      dailyGoalSessions: settings.daily_goal_sessions,
-      todayCompletedSessions,
-      focusPercentage,
-      breakPercentage,
-      progressionBars,
-    };
+    return buildStatsOverview(sessions, settings, period);
   },
 
   async getHistoryOverview(period: HistoryPeriod): Promise<HistoryOverview> {
     const sessions = await this.getSessions();
-    const now = new Date();
-    now.setHours(23, 59, 59, 999);
-
-    const daysCount =
-      period === '7d' ? 7 : period === '30d' ? 30 : period === '12m' ? 365 : 9999;
-
-    const cutoff = new Date(now);
-    if (daysCount < 9999) {
-      cutoff.setDate(now.getDate() - (daysCount - 1));
-      cutoff.setHours(0, 0, 0, 0);
-    } else {
-      cutoff.setFullYear(2000, 0, 1);
-      cutoff.setHours(0, 0, 0, 0);
-    }
-
-    const prevCutoff = new Date(cutoff);
-    if (daysCount < 9999) {
-      prevCutoff.setDate(cutoff.getDate() - daysCount);
-      prevCutoff.setHours(0, 0, 0, 0);
-    }
-
-    const focusSessions = sessions.filter((s) => s.session_type === 'focus');
-    const inPeriod = focusSessions.filter(
-      (s) => new Date(s.completed_at).getTime() >= cutoff.getTime()
-    );
-
-    let baselineCurrSessions = inPeriod;
-    let inPrevPeriod: PomodoroSession[] = [];
-
-    if (daysCount < 9999) {
-      inPrevPeriod = focusSessions.filter((s) => {
-        const t = new Date(s.completed_at).getTime();
-        return t >= prevCutoff.getTime() && t < cutoff.getTime();
-      });
-    } else if (inPeriod.length > 0) {
-      const timestamps = inPeriod.map((s) => new Date(s.completed_at).getTime());
-      const minT = Math.min(...timestamps);
-      const maxT = Math.max(...timestamps);
-      if (maxT - minT >= 24 * 60 * 60 * 1000) {
-        const midT = minT + (maxT - minT) / 2;
-        baselineCurrSessions = inPeriod.filter(
-          (s) => new Date(s.completed_at).getTime() >= midT
-        );
-        inPrevPeriod = inPeriod.filter(
-          (s) => new Date(s.completed_at).getTime() < midT
-        );
-      }
-    }
-
-    const totalSessions = inPeriod.filter((s) => s.status === 'completed').length;
-    const totalFocusedSeconds = inPeriod.reduce((sum, s) => sum + s.actual_seconds, 0);
-    const successRate =
-      inPeriod.length > 0 ? Math.round((totalSessions / inPeriod.length) * 100) : 0;
-
-    const currBaselineCompleted = baselineCurrSessions.filter(
-      (s) => s.status === 'completed'
-    ).length;
-    const currBaselineSeconds = baselineCurrSessions.reduce(
-      (sum, s) => sum + s.actual_seconds,
-      0
-    );
-    const currBaselineRate =
-      baselineCurrSessions.length > 0
-        ? Math.round((currBaselineCompleted / baselineCurrSessions.length) * 100)
-        : 0;
-
-    const prevTotalSessions = inPrevPeriod.filter((s) => s.status === 'completed').length;
-    const prevTotalFocusedSeconds = inPrevPeriod.reduce(
-      (sum, s) => sum + s.actual_seconds,
-      0
-    );
-    const prevSuccessRate =
-      inPrevPeriod.length > 0
-        ? Math.round((prevTotalSessions / inPrevPeriod.length) * 100)
-        : 0;
-
-    const hasPreviousData = inPrevPeriod.length > 0;
-
-    const sessionsDeltaPercent = computeDeltaPercent(
-      currBaselineCompleted,
-      prevTotalSessions
-    );
-    const focusedDeltaPercent = computeDeltaPercent(
-      currBaselineSeconds,
-      prevTotalFocusedSeconds
-    );
-    const successRateDeltaPercent = currBaselineRate - prevSuccessRate;
-
-    const chartPoints: HistoryPoint[] = [];
-    const dailySecondsMap = new Map<string, { date: Date; seconds: number }>();
-
-    if (period === '7d' || period === '30d') {
-      const spanDays = period === '7d' ? 7 : 30;
-      for (let offset = spanDays - 1; offset >= 0; offset--) {
-        const d = new Date(now);
-        d.setDate(now.getDate() - offset);
-        const key = getLocalDateKey(d);
-        const daySec = inPeriod
-          .filter((s) => getLocalDateKey(new Date(s.completed_at)) === key)
-          .reduce((sum, s) => sum + s.actual_seconds, 0);
-
-        dailySecondsMap.set(key, { date: d, seconds: daySec });
-        chartPoints.push({
-          dateKey: key,
-          label: formatAxisDate(d),
-          tooltipDate: formatFrenchShortDate(d),
-          minutes: Math.round(daySec / 60),
-        });
-      }
-    } else if (period === '12m') {
-      const monthsShort = [
-        'Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
-        'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc',
-      ];
-      for (let mOffset = 11; mOffset >= 0; mOffset--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
-        const monthSessions = inPeriod.filter((s) => {
-          const sd = new Date(s.completed_at);
-          return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
-        });
-        const monthSec = monthSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-
-        chartPoints.push({
-          dateKey: key,
-          label: `${monthsShort[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`,
-          tooltipDate: `${monthsShort[d.getMonth()]} ${d.getFullYear()}`,
-          minutes: Math.round(monthSec / 60),
-        });
-      }
-
-      for (const s of inPeriod) {
-        const d = new Date(s.completed_at);
-        const key = getLocalDateKey(d);
-        const prev = dailySecondsMap.get(key);
-        dailySecondsMap.set(key, {
-          date: prev?.date ?? new Date(d.getFullYear(), d.getMonth(), d.getDate()),
-          seconds: (prev?.seconds ?? 0) + s.actual_seconds,
-        });
-      }
-    } else {
-      for (const s of inPeriod) {
-        const d = new Date(s.completed_at);
-        const key = getLocalDateKey(d);
-        const prev = dailySecondsMap.get(key);
-        dailySecondsMap.set(key, {
-          date: prev?.date ?? new Date(d.getFullYear(), d.getMonth(), d.getDate()),
-          seconds: (prev?.seconds ?? 0) + s.actual_seconds,
-        });
-      }
-
-      const sortedKeys = Array.from(dailySecondsMap.keys()).sort();
-      for (const key of sortedKeys) {
-        const entry = dailySecondsMap.get(key)!;
-        chartPoints.push({
-          dateKey: key,
-          label: formatAxisDate(entry.date),
-          tooltipDate: formatFrenchShortDate(entry.date),
-          minutes: Math.round(entry.seconds / 60),
-        });
-      }
-    }
-
-    const topDays: TopDay[] = Array.from(dailySecondsMap.values())
-      .filter((item) => item.seconds > 0)
-      .sort((a, b) => b.seconds - a.seconds)
-      .slice(0, 3)
-      .map((item) => ({
-        dateLabel: formatFrenchShortDate(item.date),
-        minutes: Math.round(item.seconds / 60),
-      }));
-
-    return {
-      totalSessions,
-      totalFocusedSeconds,
-      successRate,
-      prevTotalSessions,
-      prevTotalFocusedSeconds,
-      prevSuccessRate,
-      hasPreviousData,
-      sessionsDeltaPercent,
-      focusedDeltaPercent,
-      successRateDeltaPercent,
-      chartPoints,
-      topDays,
-    };
+    return buildHistoryOverview(sessions, period);
   },
 };
 
