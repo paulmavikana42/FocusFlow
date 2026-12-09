@@ -37,9 +37,8 @@ L'application repose sur une séparation stricte entre l'interface utilisateur e
 Aucun composant React ne lit ou n'écrit directement les données brutes :
 
 1. **Contrats TypeScript stricts** : `UserSettings`, `PomodoroSession` (incluant `task_id`), `Task` (`pending | completed | abandoned`), `StatsOverview`, `HistoryOverview` et `AIInsights`.
-2. **Mode démo autonome (`localStorage`)** :
-   - Au premier lancement, un jeu de données réaliste sur 60 jours et sur la journée en cours (08h–20h) est automatiquement généré pour les sessions et les tâches afin d'alimenter immédiatement les graphiques et le Coach IA.
-3. **Architecture prête pour Supabase + RLS** :
+   
+2. **Architecture prête pour Supabase + RLS** :
    - Toutes les méthodes publiques (`getSettings`, `updateSettings`, `getSessions`, `recordSession`, `getTasks`, `createTask`, `updateTaskStatus`, `incrementTaskPomodoro`, `getTaskHistory`, `generateAIInsights`) sont asynchrones.
    - Le remplacement du stockage local par des appels au client Supabase (tables `user_settings`, `pomodoro_sessions`, `tasks` protégées par des politiques **Row Level Security (RLS)** basées sur `auth.uid() = user_id`) s'effectue dans un seul fichier sans modifier aucun composant UI.
 
