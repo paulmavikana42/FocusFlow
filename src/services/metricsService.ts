@@ -1,3 +1,5 @@
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+
 export type SessionType = 'focus' | 'short_break' | 'long_break';
 export type SessionStatus = 'completed' | 'skipped' | 'reset';
 export type ThemeName = 'Violet' | 'Nuit Émeraude' | 'Bleu Abysse';
@@ -119,320 +121,56 @@ function getLocalDateKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-function createInitialTasksSeed(): Task[] {
-  const now = new Date();
-  const daysAgoIso = (days: number, hour = 11) => {
-    const d = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() - days,
-      hour,
-      20,
-      0
-    );
-    return d.toISOString();
-  };
-
-  return [
-    {
-      id: 'task_seed_pending_1',
-      title: 'Finaliser la maquette',
-      estimated_pomodoros: 2,
-      completed_pomodoros: 1,
-      status: 'pending',
-      created_at: daysAgoIso(0, 8),
-      completed_at: null,
-    },
-    {
-      id: 'task_seed_pending_2',
-      title: 'Préparer les notes de sprint',
-      estimated_pomodoros: 3,
-      completed_pomodoros: 0,
-      status: 'pending',
-      created_at: daysAgoIso(0, 9),
-      completed_at: null,
-    },
-    {
-      id: 'task_seed_done_1',
-      title: 'Structurer le plan de présentation',
-      estimated_pomodoros: 2,
-      completed_pomodoros: 2,
-      status: 'completed',
-      created_at: daysAgoIso(0, 8),
-      completed_at: daysAgoIso(0, 10),
-    },
-    {
-      id: 'task_seed_done_2',
-      title: 'Relecture et tests unitaires',
-      estimated_pomodoros: 2,
-      completed_pomodoros: 3,
-      status: 'completed',
-      created_at: daysAgoIso(0, 13),
-      completed_at: daysAgoIso(0, 16),
-    },
-    {
-      id: 'task_seed_done_3',
-      title: 'Nettoyer la boîte de réception',
-      estimated_pomodoros: 1,
-      completed_pomodoros: 1,
-      status: 'completed',
-      created_at: daysAgoIso(2, 9),
-      completed_at: daysAgoIso(2, 10),
-    },
-    {
-      id: 'task_seed_done_4',
-      title: 'Rédiger le compte-rendu client',
-      estimated_pomodoros: 2,
-      completed_pomodoros: 2,
-      status: 'completed',
-      created_at: daysAgoIso(4, 14),
-      completed_at: daysAgoIso(4, 16),
-    },
-    {
-      id: 'task_seed_abandoned_1',
-      title: "Refonte complète de l'archive CSS",
-      estimated_pomodoros: 4,
-      completed_pomodoros: 1,
-      status: 'abandoned',
-      created_at: daysAgoIso(0, 11),
-      completed_at: daysAgoIso(0, 12),
-    },
-    {
-      id: 'task_seed_abandoned_2',
-      title: 'Veille bibliographique exhaustive',
-      estimated_pomodoros: 3,
-      completed_pomodoros: 1,
-      status: 'abandoned',
-      created_at: daysAgoIso(3, 15),
-      completed_at: daysAgoIso(3, 17),
-    },
-    {
-      id: 'task_seed_done_5',
-      title: 'Optimiser les requêtes analytiques',
-      estimated_pomodoros: 3,
-      completed_pomodoros: 3,
-      status: 'completed',
-      created_at: daysAgoIso(12, 10),
-      completed_at: daysAgoIso(12, 14),
-    },
-    {
-      id: 'task_seed_abandoned_3',
-      title: 'Configurer le tableau Kanban secondaire',
-      estimated_pomodoros: 4,
-      completed_pomodoros: 2,
-      status: 'abandoned',
-      created_at: daysAgoIso(21, 9),
-      completed_at: daysAgoIso(21, 16),
-    },
-  ];
+async function getCurrentUserId(): Promise<string | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) return null;
+  return data.user.id;
 }
 
-function createRealisticSeed(): PomodoroSession[] {
-  const sessions: PomodoroSession[] = [];
-  const now = new Date();
-
-  // 1. Seed des 60 derniers jours (hors aujourd'hui) pour peupler 7j, 30j et périodes précédentes
-  const dailyPatterns = [
-    3, 4, 2, 5, 4, 3, 2, 4, 6, 5,
-    4, 3, 6, 7, 4, 5, 3, 2, 5, 6,
-    4, 5, 7, 6, 4, 3, 5, 4, 6, 5,
-    2, 3, 4, 3, 2, 4, 3, 5, 3, 2,
-    4, 3, 2, 4, 5, 3, 2, 3, 4, 3,
-    2, 4, 3, 5, 3, 2, 4, 3, 2, 3,
-  ];
-
-  const historicalTaskIds = [
-    'task_seed_done_3',
-    'task_seed_done_4',
-    'task_seed_abandoned_2',
-  ];
-
-  for (let daysAgo = 60; daysAgo >= 1; daysAgo--) {
-    const baseDate = new Date(now);
-    baseDate.setDate(now.getDate() - daysAgo);
-    const focusCount = dailyPatterns[daysAgo - 1] ?? 3;
-
-    for (let i = 0; i < focusCount; i++) {
-      const hour = Math.min(20, 8 + Math.floor((i * 11) / Math.max(1, focusCount)) + (i % 2));
-      const minute = (i * 17 + daysAgo * 7) % 55;
-      const focusTime = new Date(
-        baseDate.getFullYear(),
-        baseDate.getMonth(),
-        baseDate.getDate(),
-        hour,
-        minute,
-        0
-      );
-
-      const roll = (daysAgo * 13 + i * 7) % 10;
-      const status: SessionStatus = roll === 7 ? 'skipped' : 'completed';
-      const actualSeconds =
-        status === 'completed' ? 25 * 60 : (14 + ((i + daysAgo) % 8)) * 60;
-
-      const linkedTaskId =
-        daysAgo <= 5 && i === 0 ? historicalTaskIds[daysAgo % historicalTaskIds.length] : null;
-
-      sessions.push({
-        id: generateId(),
-        session_type: 'focus',
-        planned_minutes: 25,
-        actual_seconds: actualSeconds,
-        status,
-        completed_at: focusTime.toISOString(),
-        task_id: linkedTaskId,
-      });
-
-      const breakTime = new Date(focusTime.getTime() + 26 * 60 * 1000);
-      const isLongBreak = (i + 1) % 4 === 0;
-      sessions.push({
-        id: generateId(),
-        session_type: isLongBreak ? 'long_break' : 'short_break',
-        planned_minutes: isLongBreak ? 15 : 5,
-        actual_seconds: (isLongBreak ? 15 : 5) * 60,
-        status: 'completed',
-        completed_at: breakTime.toISOString(),
-        task_id: null,
-      });
-    }
-  }
-
-  // 2. Seed de la journée en cours entre 08h et 20h lié aux tâches du jour
-  const todaySlots: Array<{
-    hour: number;
-    minute: number;
-    type: SessionType;
-    planned: number;
-    actualSec: number;
-    status: SessionStatus;
-    taskId?: string | null;
-  }> = [
-    {
-      hour: 8,
-      minute: 30,
-      type: 'focus',
-      planned: 25,
-      actualSec: 25 * 60,
-      status: 'completed',
-      taskId: 'task_seed_done_1',
-    },
-    { hour: 9, minute: 0, type: 'short_break', planned: 5, actualSec: 5 * 60, status: 'completed' },
-    {
-      hour: 10,
-      minute: 20,
-      type: 'focus',
-      planned: 25,
-      actualSec: 25 * 60,
-      status: 'completed',
-      taskId: 'task_seed_done_1',
-    },
-    { hour: 10, minute: 50, type: 'short_break', planned: 5, actualSec: 5 * 60, status: 'completed' },
-    {
-      hour: 12,
-      minute: 15,
-      type: 'focus',
-      planned: 25,
-      actualSec: 20 * 60,
-      status: 'skipped',
-      taskId: 'task_seed_abandoned_1',
-    },
-    {
-      hour: 14,
-      minute: 10,
-      type: 'focus',
-      planned: 25,
-      actualSec: 25 * 60,
-      status: 'completed',
-      taskId: 'task_seed_done_2',
-    },
-    { hour: 14, minute: 40, type: 'short_break', planned: 5, actualSec: 5 * 60, status: 'completed' },
-    {
-      hour: 16,
-      minute: 5,
-      type: 'focus',
-      planned: 25,
-      actualSec: 25 * 60,
-      status: 'completed',
-      taskId: 'task_seed_pending_1',
-    },
-    { hour: 16, minute: 35, type: 'long_break', planned: 15, actualSec: 15 * 60, status: 'completed' },
-    { hour: 19, minute: 10, type: 'short_break', planned: 5, actualSec: 5 * 60, status: 'completed' },
-  ];
-
-  for (const slot of todaySlots) {
-    const d = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      slot.hour,
-      slot.minute,
-      0
-    );
-    sessions.push({
-      id: generateId(),
-      session_type: slot.type,
-      planned_minutes: slot.planned,
-      actual_seconds: slot.actualSec,
-      status: slot.status,
-      completed_at: d.toISOString(),
-      task_id: slot.taskId ?? null,
-    });
-  }
-
-  return sessions.sort(
-    (a, b) => new Date(a.completed_at).getTime() - new Date(b.completed_at).getTime()
-  );
-}
-
-function readRawSessions(): PomodoroSession[] {
-  const existing = localStorage.getItem(SESSIONS_STORAGE_KEY);
-  if (existing === null) {
-    const seeded = createRealisticSeed();
-    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(seeded));
-    return seeded;
-  }
+function readLocalSessions(): PomodoroSession[] {
+  const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
+  if (!raw) return [];
   try {
-    const parsed = JSON.parse(existing);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PomodoroSession[]) : [];
   } catch {
-    const seeded = createRealisticSeed();
-    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(seeded));
-    return seeded;
+    return [];
   }
 }
 
-function readRawTasks(): Task[] {
-  const existing = localStorage.getItem(TASKS_STORAGE_KEY);
-  if (existing === null) {
-    const seeded = createInitialTasksSeed();
-    localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(seeded));
-    return seeded;
-  }
+function writeLocalSessions(sessions: PomodoroSession[]): void {
+  localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+}
+
+function readLocalTasks(): Task[] {
+  const raw = localStorage.getItem(TASKS_STORAGE_KEY);
+  if (!raw) return [];
   try {
-    const parsed = JSON.parse(existing);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Task[]) : [];
   } catch {
-    const seeded = createInitialTasksSeed();
-    localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(seeded));
-    return seeded;
+    return [];
   }
 }
 
-function writeRawTasks(tasks: Task[]): void {
+function writeLocalTasks(tasks: Task[]): void {
   localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(tasks));
 }
 
-function readRawSettings(): UserSettings {
-  const existing = localStorage.getItem(SETTINGS_STORAGE_KEY);
-  if (!existing) {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS));
-    return { ...DEFAULT_SETTINGS };
-  }
+function readLocalSettings(): UserSettings {
+  const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+  if (!raw) return { ...DEFAULT_SETTINGS };
   try {
-    const parsed = JSON.parse(existing) as Partial<UserSettings>;
+    const parsed = JSON.parse(raw) as Partial<UserSettings>;
     return { ...DEFAULT_SETTINGS, ...parsed };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+function writeLocalSettings(settings: UserSettings): void {
+  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
 }
 
 function calculateStreak(sessions: PomodoroSession[]): number {
@@ -474,6 +212,13 @@ function formatAxisDate(date: Date): string {
   return `${date.getDate()} ${months[date.getMonth()]}`;
 }
 
+function computeDeltaPercent(current: number, previous: number): number {
+  if (previous === 0) {
+    return current > 0 ? 100 : 0;
+  }
+  return Math.round(((current - previous) / previous) * 100);
+}
+
 interface AnalyticsSummaryPayload {
   totalFocusSessions: number;
   completedFocusSessions: number;
@@ -510,7 +255,6 @@ function computeAnalyticsSummary(
       ? Math.round((completedFocus.length / focusSessions.length) * 100)
       : 0;
 
-  // Jours actifs sur les 14 derniers jours
   const now = new Date();
   const cutoff14 = new Date(now);
   cutoff14.setDate(now.getDate() - 13);
@@ -523,7 +267,6 @@ function computeAnalyticsSummary(
     }
   }
 
-  // Créneau horaire de pic
   const bucketMinutes = new Map<number, number>();
   for (const s of completedFocus) {
     const hour = new Date(s.completed_at).getHours();
@@ -653,30 +396,95 @@ function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
 
 export const metricsService = {
   async getSettings(): Promise<UserSettings> {
-    return readRawSettings();
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      const { data, error } = await supabase
+        .from('user_settings')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (!error && data) {
+        const merged: UserSettings = {
+          focus_minutes: data.focus_minutes,
+          short_break_minutes: data.short_break_minutes,
+          long_break_minutes: data.long_break_minutes,
+          daily_goal_sessions: data.daily_goal_sessions,
+          sound_enabled: data.sound_enabled,
+          dark_mode: data.dark_mode,
+          theme_name: (data.theme_name as ThemeName) || DEFAULT_SETTINGS.theme_name,
+        };
+        writeLocalSettings(merged);
+        return merged;
+      }
+
+      if (!error && !data) {
+        const defaults = { ...DEFAULT_SETTINGS };
+        await supabase.from('user_settings').upsert({
+          user_id: userId,
+          ...defaults,
+          updated_at: new Date().toISOString(),
+        });
+        writeLocalSettings(defaults);
+        return defaults;
+      }
+    }
+    return readLocalSettings();
   },
 
   async updateSettings(partial: Partial<UserSettings>): Promise<UserSettings> {
-    const current = readRawSettings();
+    const current = await this.getSettings();
     const updated: UserSettings = { ...current, ...partial };
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(updated));
+    writeLocalSettings(updated);
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      await supabase.from('user_settings').upsert({
+        user_id: userId,
+        ...updated,
+        updated_at: new Date().toISOString(),
+      });
+    }
     return updated;
   },
 
   async resetSettings(): Promise<UserSettings> {
     const defaults = { ...DEFAULT_SETTINGS };
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(defaults));
+    writeLocalSettings(defaults);
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      await supabase.from('user_settings').upsert({
+        user_id: userId,
+        ...defaults,
+        updated_at: new Date().toISOString(),
+      });
+    }
     return defaults;
   },
 
   async getSessions(): Promise<PomodoroSession[]> {
-    return readRawSessions();
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      const { data, error } = await supabase
+        .from('sessions')
+        .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
+        .eq('user_id', userId)
+        .order('completed_at', { ascending: true });
+
+      if (!error && data) {
+        const rows = data as PomodoroSession[];
+        writeLocalSessions(rows);
+        return rows;
+      }
+    }
+    return readLocalSessions();
   },
 
   async recordSession(
     input: Omit<PomodoroSession, 'id' | 'completed_at'> & { completed_at?: string }
   ): Promise<PomodoroSession> {
-    const sessions = readRawSessions();
+    const sessions = readLocalSessions();
     const newSession: PomodoroSession = {
       id: generateId(),
       session_type: input.session_type,
@@ -686,18 +494,56 @@ export const metricsService = {
       completed_at: input.completed_at ?? new Date().toISOString(),
       task_id: input.task_id ?? null,
     };
-    const next = [...sessions, newSession];
-    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(next));
+    writeLocalSessions([...sessions, newSession]);
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      const { data, error } = await supabase
+        .from('sessions')
+        .insert({
+          user_id: userId,
+          task_id: newSession.task_id ?? null,
+          session_type: newSession.session_type,
+          planned_minutes: newSession.planned_minutes,
+          actual_seconds: newSession.actual_seconds,
+          status: newSession.status,
+          completed_at: newSession.completed_at,
+        })
+        .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
+        .single();
+
+      if (!error && data) {
+        const saved = data as PomodoroSession;
+        const updatedLocal = readLocalSessions().map((s) =>
+          s.id === newSession.id ? saved : s
+        );
+        writeLocalSessions(updatedLocal);
+        return saved;
+      }
+    }
     return newSession;
   },
 
   async getTasks(): Promise<Task[]> {
-    return readRawTasks();
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      const { data, error } = await supabase
+        .from('tasks')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        const rows = data as Task[];
+        writeLocalTasks(rows);
+        return rows;
+      }
+    }
+    return readLocalTasks();
   },
 
   async createTask(title: string, estimatedPomodoros = 1): Promise<Task> {
     const trimmed = title.trim();
-    const tasks = readRawTasks();
     const newTask: Task = {
       id: generateId(),
       title: trimmed || 'Nouvelle tâche',
@@ -707,31 +553,80 @@ export const metricsService = {
       created_at: new Date().toISOString(),
       completed_at: null,
     };
-    const next = [newTask, ...tasks];
-    writeRawTasks(next);
+
+    const tasks = readLocalTasks();
+    writeLocalTasks([newTask, ...tasks]);
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      const { data, error } = await supabase
+        .from('tasks')
+        .insert({
+          id: newTask.id,
+          user_id: userId,
+          title: newTask.title,
+          estimated_pomodoros: newTask.estimated_pomodoros,
+          completed_pomodoros: newTask.completed_pomodoros,
+          status: newTask.status,
+          created_at: newTask.created_at,
+          completed_at: newTask.completed_at,
+        })
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const saved = data as Task;
+        writeLocalTasks(
+          readLocalTasks().map((t) => (t.id === newTask.id ? saved : t))
+        );
+        return saved;
+      }
+    }
     return newTask;
   },
 
   async updateTaskStatus(id: string, status: TaskStatus): Promise<Task | null> {
-    const tasks = readRawTasks();
+    const completedAt = status === 'pending' ? null : new Date().toISOString();
+    const tasks = readLocalTasks();
     let updatedTask: Task | null = null;
     const next = tasks.map((task) => {
       if (task.id !== id) return task;
       updatedTask = {
         ...task,
         status,
-        completed_at: status === 'pending' ? null : new Date().toISOString(),
+        completed_at: completedAt,
       };
       return updatedTask;
     });
     if (updatedTask) {
-      writeRawTasks(next);
+      writeLocalTasks(next);
     }
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase) {
+      const { data, error } = await supabase
+        .from('tasks')
+        .update({
+          status,
+          completed_at: completedAt,
+        })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select('*')
+        .maybeSingle();
+
+      if (!error && data) {
+        const saved = data as Task;
+        writeLocalTasks(readLocalTasks().map((t) => (t.id === id ? saved : t)));
+        return saved;
+      }
+    }
+
     return updatedTask;
   },
 
   async incrementTaskPomodoro(id: string): Promise<Task | null> {
-    const tasks = readRawTasks();
+    const tasks = readLocalTasks();
     let updatedTask: Task | null = null;
     const next = tasks.map((task) => {
       if (task.id !== id) return task;
@@ -742,13 +637,33 @@ export const metricsService = {
       return updatedTask;
     });
     if (updatedTask) {
-      writeRawTasks(next);
+      writeLocalTasks(next);
     }
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase && updatedTask) {
+      const { data, error } = await supabase
+        .from('tasks')
+        .update({
+          completed_pomodoros: (updatedTask as Task).completed_pomodoros,
+        })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select('*')
+        .maybeSingle();
+
+      if (!error && data) {
+        const saved = data as Task;
+        writeLocalTasks(readLocalTasks().map((t) => (t.id === id ? saved : t)));
+        return saved;
+      }
+    }
+
     return updatedTask;
   },
 
   async getTaskHistory(period: HistoryPeriod): Promise<Task[]> {
-    const tasks = readRawTasks();
+    const tasks = await this.getTasks();
     const now = new Date();
     now.setHours(23, 59, 59, 999);
 
@@ -1018,16 +933,16 @@ export const metricsService = {
     const successRate =
       inPeriod.length > 0 ? Math.round((totalSessions / inPeriod.length) * 100) : 0;
 
-    const currCompSessions = baselineCurrSessions.filter(
+    const currBaselineCompleted = baselineCurrSessions.filter(
       (s) => s.status === 'completed'
     ).length;
-    const currCompSeconds = baselineCurrSessions.reduce(
+    const currBaselineSeconds = baselineCurrSessions.reduce(
       (sum, s) => sum + s.actual_seconds,
       0
     );
-    const currCompRate =
+    const currBaselineRate =
       baselineCurrSessions.length > 0
-        ? Math.round((currCompSessions / baselineCurrSessions.length) * 100)
+        ? Math.round((currBaselineCompleted / baselineCurrSessions.length) * 100)
         : 0;
 
     const prevTotalSessions = inPrevPeriod.filter((s) => s.status === 'completed').length;
@@ -1042,69 +957,99 @@ export const metricsService = {
 
     const hasPreviousData = inPrevPeriod.length > 0;
 
-    const calcRealDelta = (curr: number, prev: number): number => {
-      if (prev <= 0) return curr > 0 ? 100 : 0;
-      return Math.round(((curr - prev) / prev) * 100);
-    };
-
-    const dayTotals = new Map<string, { date: Date; minutes: number }>();
-    for (const s of inPeriod) {
-      const d = new Date(s.completed_at);
-      const key = getLocalDateKey(d);
-      const current = dayTotals.get(key) ?? {
-        date: new Date(d.getFullYear(), d.getMonth(), d.getDate()),
-        minutes: 0,
-      };
-      current.minutes += Math.round(s.actual_seconds / 60);
-      dayTotals.set(key, current);
-    }
-
-    const topDays: TopDay[] = Array.from(dayTotals.values())
-      .sort((a, b) => b.minutes - a.minutes)
-      .slice(0, 3)
-      .map((item) => ({
-        dateLabel: formatFrenchShortDate(item.date),
-        minutes: item.minutes,
-      }));
+    const sessionsDeltaPercent = computeDeltaPercent(
+      currBaselineCompleted,
+      prevTotalSessions
+    );
+    const focusedDeltaPercent = computeDeltaPercent(
+      currBaselineSeconds,
+      prevTotalFocusedSeconds
+    );
+    const successRateDeltaPercent = currBaselineRate - prevSuccessRate;
 
     const chartPoints: HistoryPoint[] = [];
+    const dailySecondsMap = new Map<string, { date: Date; seconds: number }>();
 
-    if (period === '12m') {
+    if (period === '7d' || period === '30d') {
+      const spanDays = period === '7d' ? 7 : 30;
+      for (let offset = spanDays - 1; offset >= 0; offset--) {
+        const d = new Date(now);
+        d.setDate(now.getDate() - offset);
+        const key = getLocalDateKey(d);
+        const daySec = inPeriod
+          .filter((s) => getLocalDateKey(new Date(s.completed_at)) === key)
+          .reduce((sum, s) => sum + s.actual_seconds, 0);
+
+        dailySecondsMap.set(key, { date: d, seconds: daySec });
+        chartPoints.push({
+          dateKey: key,
+          label: formatAxisDate(d),
+          tooltipDate: formatFrenchShortDate(d),
+          minutes: Math.round(daySec / 60),
+        });
+      }
+    } else if (period === '12m') {
       const monthsShort = [
         'Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
         'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc',
       ];
-      for (let i = 11; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const mins = inPeriod
-          .filter((s) => {
-            const sd = new Date(s.completed_at);
-            return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
-          })
-          .reduce((sum, s) => sum + Math.round(s.actual_seconds / 60), 0);
+      for (let mOffset = 11; mOffset >= 0; mOffset--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
+        const monthSessions = inPeriod.filter((s) => {
+          const sd = new Date(s.completed_at);
+          return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
+        });
+        const monthSec = monthSessions.reduce((sum, s) => sum + s.actual_seconds, 0);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
         chartPoints.push({
-          dateKey: `${d.getFullYear()}-${d.getMonth()}`,
-          label: monthsShort[d.getMonth()],
+          dateKey: key,
+          label: `${monthsShort[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`,
           tooltipDate: `${monthsShort[d.getMonth()]} ${d.getFullYear()}`,
-          minutes: mins,
+          minutes: Math.round(monthSec / 60),
+        });
+      }
+
+      for (const s of inPeriod) {
+        const d = new Date(s.completed_at);
+        const key = getLocalDateKey(d);
+        const prev = dailySecondsMap.get(key);
+        dailySecondsMap.set(key, {
+          date: prev?.date ?? new Date(d.getFullYear(), d.getMonth(), d.getDate()),
+          seconds: (prev?.seconds ?? 0) + s.actual_seconds,
         });
       }
     } else {
-      const pointsDays = period === '7d' ? 7 : period === '30d' ? 30 : Math.max(14, dayTotals.size);
-      const actualDays = Math.min(30, pointsDays);
-      for (let offset = actualDays - 1; offset >= 0; offset--) {
-        const d = new Date();
-        d.setDate(d.getDate() - offset);
+      for (const s of inPeriod) {
+        const d = new Date(s.completed_at);
         const key = getLocalDateKey(d);
-        const mins = dayTotals.get(key)?.minutes ?? 0;
+        const prev = dailySecondsMap.get(key);
+        dailySecondsMap.set(key, {
+          date: prev?.date ?? new Date(d.getFullYear(), d.getMonth(), d.getDate()),
+          seconds: (prev?.seconds ?? 0) + s.actual_seconds,
+        });
+      }
+
+      const sortedKeys = Array.from(dailySecondsMap.keys()).sort();
+      for (const key of sortedKeys) {
+        const entry = dailySecondsMap.get(key)!;
         chartPoints.push({
           dateKey: key,
-          label: formatAxisDate(d),
-          tooltipDate: formatAxisDate(d),
-          minutes: mins,
+          label: formatAxisDate(entry.date),
+          tooltipDate: formatFrenchShortDate(entry.date),
+          minutes: Math.round(entry.seconds / 60),
         });
       }
     }
+
+    const topDays: TopDay[] = Array.from(dailySecondsMap.values())
+      .filter((item) => item.seconds > 0)
+      .sort((a, b) => b.seconds - a.seconds)
+      .slice(0, 3)
+      .map((item) => ({
+        dateLabel: formatFrenchShortDate(item.date),
+        minutes: Math.round(item.seconds / 60),
+      }));
 
     return {
       totalSessions,
@@ -1114,9 +1059,9 @@ export const metricsService = {
       prevTotalFocusedSeconds,
       prevSuccessRate,
       hasPreviousData,
-      sessionsDeltaPercent: calcRealDelta(currCompSessions, prevTotalSessions),
-      focusedDeltaPercent: calcRealDelta(currCompSeconds, prevTotalFocusedSeconds),
-      successRateDeltaPercent: hasPreviousData ? currCompRate - prevSuccessRate : 0,
+      sessionsDeltaPercent,
+      focusedDeltaPercent,
+      successRateDeltaPercent,
       chartPoints,
       topDays,
     };
