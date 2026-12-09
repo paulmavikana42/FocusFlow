@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   Check,
   ChevronDown,
   Clock,
@@ -14,7 +15,12 @@ import {
   ThemeName,
   UserSettings,
 } from '../services/metricsService';
+import {
+  notificationService,
+  NotificationPermissionState,
+} from '../services/notificationService';
 import { THEME_PALETTES } from '../utils/themes';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: UserSettings;
@@ -29,6 +35,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [draft, setDraft] = useState<UserSettings>(settings);
   const [savedToast, setSavedToast] = useState(false);
+  const [notifPermission, setNotifPermission] =
+    useState<NotificationPermissionState>(() => notificationService.getPermission());
 
   useEffect(() => {
     setDraft(settings);
@@ -65,6 +73,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onSettingsSaved(defaults);
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 2400);
+  };
+
+  const handleRequestNotifications = async () => {
+    const result = await notificationService.requestPermission();
+    setNotifPermission(result);
+    if (result === 'granted') {
+      await notificationService.showNotification('Notifications activées', {
+        body: 'Vous recevrez des alertes lors de vos Pomodoros et tâches.',
+        tag: 'focusflow-notifications-enabled',
+      });
+    }
   };
 
   return (
@@ -181,6 +200,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 accentColor={previewPalette.accent}
               />
             </div>
+
+            {notifPermission !== 'unsupported' && (
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Bell className="h-4 w-4 shrink-0" style={{ color: 'var(--ff-text-muted)' }} />
+                  <span className="text-sm" style={{ color: 'var(--ff-text)' }}>
+                    Notifications système
+                  </span>
+                </div>
+                {notifPermission === 'granted' ? (
+                  <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
+                    Activées
+                  </span>
+                ) : notifPermission === 'denied' ? (
+                  <span
+                    className="text-xs"
+                    style={{ color: 'var(--ff-text-muted)' }}
+                  >
+                    Bloquées (navigateur)
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestNotifications()}
+                    className="rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110"
+                    style={{ backgroundColor: previewPalette.accent }}
+                  >
+                    Activer
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -276,6 +327,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   fillOpacity="0.24"
                 />
               </svg>
+            </div>
+
+            <div className="mt-4 flex justify-end empty:hidden">
+              <PWAInstallButton accentColor={previewPalette.accent} />
             </div>
           </div>
 

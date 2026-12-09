@@ -28,24 +28,66 @@ function readLocalSession(): AuthSession | null {
   }
 }
 
+export function isLikelyNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  if (!err) return false;
+  const name =
+    typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && 'message' in err
+      ? String((err as { message?: unknown }).message)
+      : String(err);
+  const lower = `${name} ${message}`.toLowerCase();
+  return (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('load failed') ||
+    lower.includes('authretryablefetcherror') ||
+    lower.includes('fetch') ||
+    lower.includes('timeout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('offline')
+  );
+}
+
 export const authService = {
   isRemoteAuthEnabled(): boolean {
     return isSupabaseConfigured && Boolean(supabase);
   },
 
+  getCachedSession(): AuthSession | null {
+    return readLocalSession();
+  },
+
   async getSession(): Promise<AuthSession | null> {
     if (isSupabaseConfigured && supabase) {
-      const { data, error } = await supabase.auth.getSession();
-      if (!error && data.session) {
-        const mapped = mapSupabaseSession(data.session);
-        if (mapped) {
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(mapped));
-          return mapped;
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (!error && data.session) {
+          const mapped = mapSupabaseSession(data.session);
+          if (mapped) {
+            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(mapped));
+            return mapped;
+          }
         }
-      }
-      if (!error && !data.session) {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
-        return null;
+        if (error) {
+          // Preserve cached session if getSession failed (e.g. LTE/network drop during refresh)
+          return readLocalSession();
+        }
+        if (!data.session) {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            return readLocalSession();
+          }
+          localStorage.removeItem(AUTH_STORAGE_KEY);
+          return null;
+        }
+      } catch {
+        return readLocalSession();
       }
     }
     return readLocalSession();
@@ -88,7 +130,6 @@ export const authService = {
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(fallbackSession));
     return fallbackSession;
   },
-
 
   async signup(email: string, password?: string): Promise<AuthSession | null> {
     const cleanEmail = email.trim();
@@ -138,7 +179,7 @@ export const authService = {
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(fallbackSession));
     return fallbackSession;
   },
-  
+
   async resetPassword(email: string): Promise<void> {
     const cleanEmail = email.trim();
     if (!cleanEmail) {
@@ -158,7 +199,11 @@ export const authService = {
   async logout(): Promise<void> {
     localStorage.removeItem(AUTH_STORAGE_KEY);
     if (isSupabaseConfigured && supabase) {
-      await supabase.auth.signOut();
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // Offline logout already cleared local session
+      }
     }
   },
 
@@ -167,14 +212,27 @@ export const authService = {
       return () => {};
     }
 
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        callback(null);
+        return;
+      }
+
       const mapped = mapSupabaseSession(session);
       if (mapped) {
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(mapped));
-      } else {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
+        callback(mapped);
+        return;
       }
-      callback(mapped);
+
+      // Non-explicit null session (e.g. network drop during token refresh): keep cached session
+      const cached = readLocalSession();
+      if (cached) {
+        callback(cached);
+      } else {
+        callback(null);
+      }
     });
 
     return () => {

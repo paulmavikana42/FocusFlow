@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { authService, isLikelyNetworkError } from './authService';
 
 export type SessionType = 'focus' | 'short_break' | 'long_break';
 export type SessionStatus = 'completed' | 'skipped' | 'reset';
@@ -96,6 +97,7 @@ export interface HistoryOverview {
 const SETTINGS_STORAGE_KEY = 'focusflow_settings_v1';
 const SESSIONS_STORAGE_KEY = 'focusflow_sessions_v1';
 const TASKS_STORAGE_KEY = 'focusflow_tasks_v1';
+const SYNC_QUEUE_STORAGE_KEY = 'focusflow_sync_queue_v1';
 
 export const DEFAULT_SETTINGS: UserSettings = {
   focus_minutes: 25,
@@ -107,11 +109,56 @@ export const DEFAULT_SETTINGS: UserSettings = {
   theme_name: 'Violet',
 };
 
+type SyncOperation =
+  | {
+      id: string;
+      type: 'upsert_settings';
+      dedupeKey: 'settings';
+      payload: { settings: UserSettings; updated_at: string };
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'insert_session';
+      dedupeKey: string;
+      payload: { session: PomodoroSession };
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'insert_task';
+      dedupeKey: string;
+      payload: { task: Task };
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'update_task_status';
+      dedupeKey: string;
+      payload: { taskId: string; status: TaskStatus; completed_at: string | null };
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'increment_task_pomodoro';
+      dedupeKey: string;
+      payload: { taskId: string; completed_pomodoros: number };
+      createdAt: string;
+    };
+
 function generateId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
     return crypto.randomUUID();
   }
   return `ff_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isOnline(): boolean {
+  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 }
 
 function getLocalDateKey(date: Date): string {
@@ -123,10 +170,109 @@ function getLocalDateKey(date: Date): string {
 
 async function getCurrentUserId(): Promise<string | null> {
   if (!isSupabaseConfigured || !supabase) return null;
-  const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user) return null;
-  return data.user.id;
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (!error && data.session?.user?.id) {
+      return data.session.user.id;
+    }
+  } catch {
+    // Fallback to cached session when offline
+  }
+  return authService.getCachedSession()?.userId ?? null;
 }
+
+function readSyncQueue(): SyncOperation[] {
+  const raw = localStorage.getItem(SYNC_QUEUE_STORAGE_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SyncOperation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSyncQueue(queue: SyncOperation[]): void {
+  if (queue.length === 0) {
+    localStorage.removeItem(SYNC_QUEUE_STORAGE_KEY);
+  } else {
+    localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, JSON.stringify(queue));
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('focusflow:sync-queue-changed', {
+        detail: { pendingCount: queue.length },
+      })
+    );
+  }
+}
+
+function enqueueSyncOperation(op: SyncOperation): void {
+  const queue = readSyncQueue();
+
+  // Merge updates into a pending insert_task if that task was created offline
+  if (op.type === 'update_task_status') {
+    const insertIdx = queue.findIndex(
+      (item) => item.type === 'insert_task' && item.payload.task.id === op.payload.taskId
+    );
+    if (insertIdx !== -1) {
+      const target = queue[insertIdx];
+      if (target.type === 'insert_task') {
+        target.payload.task = {
+          ...target.payload.task,
+          status: op.payload.status,
+          completed_at: op.payload.completed_at,
+        };
+        const filtered = queue.filter(
+          (item) => !(item.type === 'update_task_status' && item.dedupeKey === op.dedupeKey)
+        );
+        writeSyncQueue(filtered);
+        return;
+      }
+    }
+  }
+
+  if (op.type === 'increment_task_pomodoro') {
+    const insertIdx = queue.findIndex(
+      (item) => item.type === 'insert_task' && item.payload.task.id === op.payload.taskId
+    );
+    if (insertIdx !== -1) {
+      const target = queue[insertIdx];
+      if (target.type === 'insert_task') {
+        target.payload.task = {
+          ...target.payload.task,
+          completed_pomodoros: op.payload.completed_pomodoros,
+        };
+        const filtered = queue.filter(
+          (item) => !(item.type === 'increment_task_pomodoro' && item.dedupeKey === op.dedupeKey)
+        );
+        writeSyncQueue(filtered);
+        return;
+      }
+    }
+  }
+
+  const existingIdx = queue.findIndex((item) => item.dedupeKey === op.dedupeKey);
+  if (existingIdx !== -1) {
+    queue[existingIdx] = op;
+  } else {
+    queue.push(op);
+  }
+  writeSyncQueue(queue);
+}
+
+function isSupabaseFailureRetryable(error: unknown): boolean {
+  if (!isOnline() || isLikelyNetworkError(error)) return true;
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String((error as { code?: unknown }).code ?? '');
+    // PostgREST / fetch failures often lack a Postgres SQLSTATE code or are 5xx/timeout
+    if (!code) return true;
+  }
+  return false;
+}
+
+let inFlightFlush: Promise<number> | null = null;
+let onlineListenerRegistered = false;
 
 function readLocalSessions(): PomodoroSession[] {
   const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
@@ -395,87 +541,275 @@ function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
 }
 
 export const metricsService = {
-  async getSettings(): Promise<UserSettings> {
-    const userId = await getCurrentUserId();
-    if (userId && supabase) {
-      const { data, error } = await supabase
-        .from('user_settings')
-        .select('*')
-        .eq('user_id', userId)
-        .maybeSingle();
+  getPendingSyncCount(): number {
+    return readSyncQueue().length;
+  },
 
-      if (!error && data) {
-        const merged: UserSettings = {
-          focus_minutes: data.focus_minutes,
-          short_break_minutes: data.short_break_minutes,
-          long_break_minutes: data.long_break_minutes,
-          daily_goal_sessions: data.daily_goal_sessions,
-          sound_enabled: data.sound_enabled,
-          dark_mode: data.dark_mode,
-          theme_name: (data.theme_name as ThemeName) || DEFAULT_SETTINGS.theme_name,
-        };
-        writeLocalSettings(merged);
-        return merged;
+  async flushSyncQueue(): Promise<number> {
+    if (inFlightFlush) {
+      return inFlightFlush;
+    }
+
+    inFlightFlush = (async () => {
+      if (!isSupabaseConfigured || !supabase || !isOnline()) {
+        return readSyncQueue().length;
       }
 
-      if (!error && !data) {
-        const defaults = { ...DEFAULT_SETTINGS };
-        await supabase.from('user_settings').upsert({
-          user_id: userId,
-          ...defaults,
-          updated_at: new Date().toISOString(),
-        });
-        writeLocalSettings(defaults);
-        return defaults;
+      const userId = await getCurrentUserId();
+      if (!userId) {
+        return readSyncQueue().length;
+      }
+
+      const queue = readSyncQueue();
+      if (queue.length === 0) return 0;
+
+      const remaining: SyncOperation[] = [];
+      let networkFailed = false;
+
+      for (let i = 0; i < queue.length; i++) {
+        const op = queue[i];
+        if (networkFailed) {
+          remaining.push(op);
+          continue;
+        }
+
+        try {
+          if (op.type === 'upsert_settings') {
+            const { error } = await supabase.from('user_settings').upsert({
+              user_id: userId,
+              ...op.payload.settings,
+              updated_at: op.payload.updated_at,
+            });
+            if (error) {
+              if (isSupabaseFailureRetryable(error)) {
+                networkFailed = true;
+                remaining.push(op);
+              }
+            }
+          } else if (op.type === 'insert_session') {
+            const s = op.payload.session;
+            const insertPayload: Record<string, unknown> = {
+              user_id: userId,
+              task_id: s.task_id ?? null,
+              session_type: s.session_type,
+              planned_minutes: s.planned_minutes,
+              actual_seconds: s.actual_seconds,
+              status: s.status,
+              completed_at: s.completed_at,
+            };
+            if (isUuid(s.id)) {
+              insertPayload.id = s.id;
+            }
+            const { error } = await supabase.from('sessions').insert(insertPayload);
+            if (error) {
+              const code = String((error as { code?: unknown }).code ?? '');
+              // 23505 = unique violation (already synced earlier)
+              if (code !== '23505' && isSupabaseFailureRetryable(error)) {
+                networkFailed = true;
+                remaining.push(op);
+              }
+            }
+          } else if (op.type === 'insert_task') {
+            const t = op.payload.task;
+            const { error } = await supabase.from('tasks').insert({
+              id: t.id,
+              user_id: userId,
+              title: t.title,
+              estimated_pomodoros: t.estimated_pomodoros,
+              completed_pomodoros: t.completed_pomodoros,
+              status: t.status,
+              created_at: t.created_at,
+              completed_at: t.completed_at ?? null,
+            });
+            if (error) {
+              const code = String((error as { code?: unknown }).code ?? '');
+              if (code !== '23505' && isSupabaseFailureRetryable(error)) {
+                networkFailed = true;
+                remaining.push(op);
+              }
+            }
+          } else if (op.type === 'update_task_status') {
+            const { error } = await supabase
+              .from('tasks')
+              .update({
+                status: op.payload.status,
+                completed_at: op.payload.completed_at,
+              })
+              .eq('id', op.payload.taskId)
+              .eq('user_id', userId);
+            if (error && isSupabaseFailureRetryable(error)) {
+              networkFailed = true;
+              remaining.push(op);
+            }
+          } else if (op.type === 'increment_task_pomodoro') {
+            const { error } = await supabase
+              .from('tasks')
+              .update({
+                completed_pomodoros: op.payload.completed_pomodoros,
+              })
+              .eq('id', op.payload.taskId)
+              .eq('user_id', userId);
+            if (error && isSupabaseFailureRetryable(error)) {
+              networkFailed = true;
+              remaining.push(op);
+            }
+          }
+        } catch (err) {
+          if (isSupabaseFailureRetryable(err)) {
+            networkFailed = true;
+            remaining.push(op);
+          }
+        }
+      }
+
+      // Preserve any operations added concurrently during flush
+      const latestQueue = readSyncQueue();
+      const processedIds = new Set(queue.map((q) => q.id));
+      const newlyAdded = latestQueue.filter((q) => !processedIds.has(q.id));
+      const finalQueue = [...remaining, ...newlyAdded];
+      writeSyncQueue(finalQueue);
+      return finalQueue.length;
+    })().finally(() => {
+      inFlightFlush = null;
+    });
+
+    return inFlightFlush;
+  },
+
+  async getSettings(): Promise<UserSettings> {
+    await this.flushSyncQueue();
+    const hasPendingSettings = readSyncQueue().some((op) => op.type === 'upsert_settings');
+    if (hasPendingSettings) {
+      return readLocalSettings();
+    }
+
+    const userId = await getCurrentUserId();
+    if (userId && supabase && isOnline()) {
+      try {
+        const { data, error } = await supabase
+          .from('user_settings')
+          .select('*')
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (!error && data) {
+          const merged: UserSettings = {
+            focus_minutes: data.focus_minutes,
+            short_break_minutes: data.short_break_minutes,
+            long_break_minutes: data.long_break_minutes,
+            daily_goal_sessions: data.daily_goal_sessions,
+            sound_enabled: data.sound_enabled,
+            dark_mode: data.dark_mode,
+            theme_name: (data.theme_name as ThemeName) || DEFAULT_SETTINGS.theme_name,
+          };
+          writeLocalSettings(merged);
+          return merged;
+        }
+
+        if (!error && !data) {
+          const defaults = { ...DEFAULT_SETTINGS };
+          const updatedAt = new Date().toISOString();
+          writeLocalSettings(defaults);
+          const { error: upsertErr } = await supabase.from('user_settings').upsert({
+            user_id: userId,
+            ...defaults,
+            updated_at: updatedAt,
+          });
+          if (upsertErr && isSupabaseFailureRetryable(upsertErr)) {
+            enqueueSyncOperation({
+              id: generateId(),
+              type: 'upsert_settings',
+              dedupeKey: 'settings',
+              payload: { settings: defaults, updated_at: updatedAt },
+              createdAt: updatedAt,
+            });
+          }
+          return defaults;
+        }
+      } catch {
+        // Fallback to local settings on offline/fetch errors
       }
     }
     return readLocalSettings();
   },
 
   async updateSettings(partial: Partial<UserSettings>): Promise<UserSettings> {
-    const current = await this.getSettings();
+    const current = readLocalSettings();
     const updated: UserSettings = { ...current, ...partial };
     writeLocalSettings(updated);
 
+    const updatedAt = new Date().toISOString();
     const userId = await getCurrentUserId();
     if (userId && supabase) {
-      await supabase.from('user_settings').upsert({
-        user_id: userId,
-        ...updated,
-        updated_at: new Date().toISOString(),
-      });
+      if (!isOnline()) {
+        enqueueSyncOperation({
+          id: generateId(),
+          type: 'upsert_settings',
+          dedupeKey: 'settings',
+          payload: { settings: updated, updated_at: updatedAt },
+          createdAt: updatedAt,
+        });
+        return updated;
+      }
+
+      try {
+        const { error } = await supabase.from('user_settings').upsert({
+          user_id: userId,
+          ...updated,
+          updated_at: updatedAt,
+        });
+        if (error && isSupabaseFailureRetryable(error)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'upsert_settings',
+            dedupeKey: 'settings',
+            payload: { settings: updated, updated_at: updatedAt },
+            createdAt: updatedAt,
+          });
+        }
+      } catch (err) {
+        if (isSupabaseFailureRetryable(err)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'upsert_settings',
+            dedupeKey: 'settings',
+            payload: { settings: updated, updated_at: updatedAt },
+            createdAt: updatedAt,
+          });
+        }
+      }
     }
     return updated;
   },
 
   async resetSettings(): Promise<UserSettings> {
     const defaults = { ...DEFAULT_SETTINGS };
-    writeLocalSettings(defaults);
-
-    const userId = await getCurrentUserId();
-    if (userId && supabase) {
-      await supabase.from('user_settings').upsert({
-        user_id: userId,
-        ...defaults,
-        updated_at: new Date().toISOString(),
-      });
-    }
-    return defaults;
+    return this.updateSettings(defaults);
   },
 
   async getSessions(): Promise<PomodoroSession[]> {
-    const userId = await getCurrentUserId();
-    if (userId && supabase) {
-      const { data, error } = await supabase
-        .from('sessions')
-        .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
-        .eq('user_id', userId)
-        .order('completed_at', { ascending: true });
+    await this.flushSyncQueue();
+    const hasPendingSessions = readSyncQueue().some((op) => op.type === 'insert_session');
+    if (hasPendingSessions) {
+      return readLocalSessions();
+    }
 
-      if (!error && data) {
-        const rows = data as PomodoroSession[];
-        writeLocalSessions(rows);
-        return rows;
+    const userId = await getCurrentUserId();
+    if (userId && supabase && isOnline()) {
+      try {
+        const { data, error } = await supabase
+          .from('sessions')
+          .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
+          .eq('user_id', userId)
+          .order('completed_at', { ascending: true });
+
+        if (!error && data) {
+          const rows = data as PomodoroSession[];
+          writeLocalSessions(rows);
+          return rows;
+        }
+      } catch {
+        // Fallback to cached local sessions
       }
     }
     return readLocalSessions();
@@ -498,9 +832,19 @@ export const metricsService = {
 
     const userId = await getCurrentUserId();
     if (userId && supabase) {
-      const { data, error } = await supabase
-        .from('sessions')
-        .insert({
+      if (!isOnline()) {
+        enqueueSyncOperation({
+          id: generateId(),
+          type: 'insert_session',
+          dedupeKey: `session:${newSession.id}`,
+          payload: { session: newSession },
+          createdAt: new Date().toISOString(),
+        });
+        return newSession;
+      }
+
+      try {
+        const insertPayload: Record<string, unknown> = {
           user_id: userId,
           task_id: newSession.task_id ?? null,
           session_type: newSession.session_type,
@@ -508,35 +852,78 @@ export const metricsService = {
           actual_seconds: newSession.actual_seconds,
           status: newSession.status,
           completed_at: newSession.completed_at,
-        })
-        .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
-        .single();
+        };
+        if (isUuid(newSession.id)) {
+          insertPayload.id = newSession.id;
+        }
 
-      if (!error && data) {
-        const saved = data as PomodoroSession;
-        const updatedLocal = readLocalSessions().map((s) =>
-          s.id === newSession.id ? saved : s
-        );
-        writeLocalSessions(updatedLocal);
-        return saved;
+        const { data, error } = await supabase
+          .from('sessions')
+          .insert(insertPayload)
+          .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
+          .single();
+
+        if (!error && data) {
+          const saved = data as PomodoroSession;
+          const updatedLocal = readLocalSessions().map((s) =>
+            s.id === newSession.id ? saved : s
+          );
+          writeLocalSessions(updatedLocal);
+          return saved;
+        }
+
+        if (error && isSupabaseFailureRetryable(error)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'insert_session',
+            dedupeKey: `session:${newSession.id}`,
+            payload: { session: newSession },
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        if (isSupabaseFailureRetryable(err)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'insert_session',
+            dedupeKey: `session:${newSession.id}`,
+            payload: { session: newSession },
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
     }
     return newSession;
   },
 
   async getTasks(): Promise<Task[]> {
-    const userId = await getCurrentUserId();
-    if (userId && supabase) {
-      const { data, error } = await supabase
-        .from('tasks')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
+    await this.flushSyncQueue();
+    const hasPendingTasks = readSyncQueue().some(
+      (op) =>
+        op.type === 'insert_task' ||
+        op.type === 'update_task_status' ||
+        op.type === 'increment_task_pomodoro'
+    );
+    if (hasPendingTasks) {
+      return readLocalTasks();
+    }
 
-      if (!error && data) {
-        const rows = data as Task[];
-        writeLocalTasks(rows);
-        return rows;
+    const userId = await getCurrentUserId();
+    if (userId && supabase && isOnline()) {
+      try {
+        const { data, error } = await supabase
+          .from('tasks')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false });
+
+        if (!error && data) {
+          const rows = data as Task[];
+          writeLocalTasks(rows);
+          return rows;
+        }
+      } catch {
+        // Fallback to cached local tasks
       }
     }
     return readLocalTasks();
@@ -559,27 +946,60 @@ export const metricsService = {
 
     const userId = await getCurrentUserId();
     if (userId && supabase) {
-      const { data, error } = await supabase
-        .from('tasks')
-        .insert({
-          id: newTask.id,
-          user_id: userId,
-          title: newTask.title,
-          estimated_pomodoros: newTask.estimated_pomodoros,
-          completed_pomodoros: newTask.completed_pomodoros,
-          status: newTask.status,
-          created_at: newTask.created_at,
-          completed_at: newTask.completed_at,
-        })
-        .select('*')
-        .single();
+      if (!isOnline()) {
+        enqueueSyncOperation({
+          id: generateId(),
+          type: 'insert_task',
+          dedupeKey: `task_insert:${newTask.id}`,
+          payload: { task: newTask },
+          createdAt: new Date().toISOString(),
+        });
+        return newTask;
+      }
 
-      if (!error && data) {
-        const saved = data as Task;
-        writeLocalTasks(
-          readLocalTasks().map((t) => (t.id === newTask.id ? saved : t))
-        );
-        return saved;
+      try {
+        const { data, error } = await supabase
+          .from('tasks')
+          .insert({
+            id: newTask.id,
+            user_id: userId,
+            title: newTask.title,
+            estimated_pomodoros: newTask.estimated_pomodoros,
+            completed_pomodoros: newTask.completed_pomodoros,
+            status: newTask.status,
+            created_at: newTask.created_at,
+            completed_at: newTask.completed_at,
+          })
+          .select('*')
+          .single();
+
+        if (!error && data) {
+          const saved = data as Task;
+          writeLocalTasks(
+            readLocalTasks().map((t) => (t.id === newTask.id ? saved : t))
+          );
+          return saved;
+        }
+
+        if (error && isSupabaseFailureRetryable(error)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'insert_task',
+            dedupeKey: `task_insert:${newTask.id}`,
+            payload: { task: newTask },
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        if (isSupabaseFailureRetryable(err)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'insert_task',
+            dedupeKey: `task_insert:${newTask.id}`,
+            payload: { task: newTask },
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
     }
     return newTask;
@@ -604,21 +1024,54 @@ export const metricsService = {
 
     const userId = await getCurrentUserId();
     if (userId && supabase) {
-      const { data, error } = await supabase
-        .from('tasks')
-        .update({
-          status,
-          completed_at: completedAt,
-        })
-        .eq('id', id)
-        .eq('user_id', userId)
-        .select('*')
-        .maybeSingle();
+      if (!isOnline()) {
+        enqueueSyncOperation({
+          id: generateId(),
+          type: 'update_task_status',
+          dedupeKey: `task_status:${id}`,
+          payload: { taskId: id, status, completed_at: completedAt },
+          createdAt: new Date().toISOString(),
+        });
+        return updatedTask;
+      }
 
-      if (!error && data) {
-        const saved = data as Task;
-        writeLocalTasks(readLocalTasks().map((t) => (t.id === id ? saved : t)));
-        return saved;
+      try {
+        const { data, error } = await supabase
+          .from('tasks')
+          .update({
+            status,
+            completed_at: completedAt,
+          })
+          .eq('id', id)
+          .eq('user_id', userId)
+          .select('*')
+          .maybeSingle();
+
+        if (!error && data) {
+          const saved = data as Task;
+          writeLocalTasks(readLocalTasks().map((t) => (t.id === id ? saved : t)));
+          return saved;
+        }
+
+        if (error && isSupabaseFailureRetryable(error)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'update_task_status',
+            dedupeKey: `task_status:${id}`,
+            payload: { taskId: id, status, completed_at: completedAt },
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        if (isSupabaseFailureRetryable(err)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'update_task_status',
+            dedupeKey: `task_status:${id}`,
+            payload: { taskId: id, status, completed_at: completedAt },
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
     }
 
@@ -642,20 +1095,54 @@ export const metricsService = {
 
     const userId = await getCurrentUserId();
     if (userId && supabase && updatedTask) {
-      const { data, error } = await supabase
-        .from('tasks')
-        .update({
-          completed_pomodoros: (updatedTask as Task).completed_pomodoros,
-        })
-        .eq('id', id)
-        .eq('user_id', userId)
-        .select('*')
-        .maybeSingle();
+      const nextCount = (updatedTask as Task).completed_pomodoros;
+      if (!isOnline()) {
+        enqueueSyncOperation({
+          id: generateId(),
+          type: 'increment_task_pomodoro',
+          dedupeKey: `task_pomo:${id}`,
+          payload: { taskId: id, completed_pomodoros: nextCount },
+          createdAt: new Date().toISOString(),
+        });
+        return updatedTask;
+      }
 
-      if (!error && data) {
-        const saved = data as Task;
-        writeLocalTasks(readLocalTasks().map((t) => (t.id === id ? saved : t)));
-        return saved;
+      try {
+        const { data, error } = await supabase
+          .from('tasks')
+          .update({
+            completed_pomodoros: nextCount,
+          })
+          .eq('id', id)
+          .eq('user_id', userId)
+          .select('*')
+          .maybeSingle();
+
+        if (!error && data) {
+          const saved = data as Task;
+          writeLocalTasks(readLocalTasks().map((t) => (t.id === id ? saved : t)));
+          return saved;
+        }
+
+        if (error && isSupabaseFailureRetryable(error)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'increment_task_pomodoro',
+            dedupeKey: `task_pomo:${id}`,
+            payload: { taskId: id, completed_pomodoros: nextCount },
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        if (isSupabaseFailureRetryable(err)) {
+          enqueueSyncOperation({
+            id: generateId(),
+            type: 'increment_task_pomodoro',
+            dedupeKey: `task_pomo:${id}`,
+            payload: { taskId: id, completed_pomodoros: nextCount },
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
     }
 
@@ -1067,3 +1554,10 @@ export const metricsService = {
     };
   },
 };
+
+if (typeof window !== 'undefined' && !onlineListenerRegistered) {
+  onlineListenerRegistered = true;
+  window.addEventListener('online', () => {
+    void metricsService.flushSyncQueue();
+  });
+}

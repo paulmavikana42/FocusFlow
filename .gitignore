@@ -1,6 +1,10 @@
 node_modules/
 build/
 dist/
+dist-electron/
+src-tauri/target/
+*.exe
+*.blockmap
 coverage/
 .DS_Store
 *.log

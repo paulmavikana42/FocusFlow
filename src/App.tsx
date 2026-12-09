@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AboutView } from './components/AboutView';
 import { BackgroundWaves } from './components/BackgroundWaves';
 import { FocusView } from './components/FocusView';
 import { LoginScreen } from './components/LoginScreen';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { SettingsView } from './components/SettingsView';
 import {
   MobileHeaderAndDrawer,
@@ -10,7 +11,10 @@ import {
   Sidebar,
 } from './components/Sidebar';
 import { StatsView } from './components/StatsView';
-import { usePomodoroTimer } from './hooks/usePomodoroTimer';
+import {
+  getPersistedActiveTaskId,
+  usePomodoroTimer,
+} from './hooks/usePomodoroTimer';
 import { authService, AuthSession } from './services/authService';
 import {
   DEFAULT_SETTINGS,
@@ -18,6 +22,7 @@ import {
   Task,
   UserSettings,
 } from './services/metricsService';
+import { notificationService } from './services/notificationService';
 import { applyThemeVariables } from './utils/themes';
 
 export function App() {
@@ -30,9 +35,12 @@ export function App() {
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [statsRefreshTick, setStatsRefreshTick] = useState(0);
+  const loadedIdentityRef = useRef<string | null>(null);
 
-  const loadUserData = useCallback(async () => {
-    setIsReady(false);
+  const loadUserData = useCallback(async (showLoader = true) => {
+    if (showLoader) {
+      setIsReady(false);
+    }
     const [loadedSettings, , loadedTasks] = await Promise.all([
       metricsService.getSettings(),
       metricsService.getSessions(),
@@ -40,8 +48,12 @@ export function App() {
     ]);
     setSettings(loadedSettings);
     setTasks(loadedTasks);
+    const persistedTaskId = getPersistedActiveTaskId();
+    const persistedPending = persistedTaskId
+      ? loadedTasks.find((t) => t.id === persistedTaskId && t.status === 'pending')
+      : undefined;
     const firstPending = loadedTasks.find((t) => t.status === 'pending');
-    setActiveTaskId(firstPending ? firstPending.id : null);
+    setActiveTaskId(persistedPending ? persistedPending.id : firstPending ? firstPending.id : null);
     setStatsRefreshTick((t) => t + 1);
     applyThemeVariables(loadedSettings.theme_name, loadedSettings.dark_mode);
     setIsReady(true);
@@ -59,13 +71,23 @@ export function App() {
 
     const unsubscribe = authService.onAuthStateChange((nextSession) => {
       if (!mounted) return;
-      setAuthSession(nextSession);
-      if (!nextSession) {
-        setTasks([]);
-        setActiveTaskId(null);
-        setSettings(DEFAULT_SETTINGS);
-        setIsReady(false);
-      }
+      setAuthSession((prev) => {
+        if (!nextSession) {
+          loadedIdentityRef.current = null;
+          setTasks([]);
+          setActiveTaskId(null);
+          setSettings(DEFAULT_SETTINGS);
+          setIsReady(false);
+          return null;
+        }
+        const prevIdentity = prev ? prev.userId ?? prev.email : null;
+        const nextIdentity = nextSession.userId ?? nextSession.email;
+        // Preserve existing state reference when token refreshes in background for the same user
+        if (prev && prevIdentity === nextIdentity) {
+          return prev;
+        }
+        return nextSession;
+      });
     });
 
     return () => {
@@ -74,17 +96,30 @@ export function App() {
     };
   }, []);
 
+  const sessionIdentity = authSession
+    ? authSession.userId ?? authSession.email
+    : null;
+
   useEffect(() => {
-    if (!authSession) return;
-    let mounted = true;
-    void (async () => {
-      await loadUserData();
-      if (!mounted) return;
-    })();
-    return () => {
-      mounted = false;
+    if (!sessionIdentity) return;
+    if (loadedIdentityRef.current === sessionIdentity) return;
+    loadedIdentityRef.current = sessionIdentity;
+    void loadUserData(true);
+  }, [sessionIdentity, loadUserData]);
+
+  // Silently flush queue and refresh metrics when connectivity returns
+  useEffect(() => {
+    if (!sessionIdentity) return;
+    const handleOnline = () => {
+      void metricsService.flushSyncQueue().then(async () => {
+        const latestTasks = await metricsService.getTasks();
+        setTasks(latestTasks);
+        setStatsRefreshTick((t) => t + 1);
+      });
     };
-  }, [authSession, loadUserData]);
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [sessionIdentity]);
 
   useEffect(() => {
     applyThemeVariables(settings.theme_name, settings.dark_mode);
@@ -110,6 +145,7 @@ export function App() {
   );
 
   const handleCompleteTask = useCallback(async (id: string) => {
+    const targetTask = tasks.find((t) => t.id === id);
     await metricsService.updateTaskStatus(id, 'completed');
     const latest = await metricsService.getTasks();
     setTasks(latest);
@@ -118,9 +154,13 @@ export function App() {
       const nextPending = latest.find((t) => t.status === 'pending');
       return nextPending ? nextPending.id : null;
     });
-  }, []);
+    if (targetTask) {
+      void notificationService.notifyTaskCompleted(targetTask.title);
+    }
+  }, [tasks]);
 
   const handleAbandonTask = useCallback(async (id: string) => {
+    const targetTask = tasks.find((t) => t.id === id);
     await metricsService.updateTaskStatus(id, 'abandoned');
     const latest = await metricsService.getTasks();
     setTasks(latest);
@@ -129,13 +169,27 @@ export function App() {
       const nextPending = latest.find((t) => t.status === 'pending');
       return nextPending ? nextPending.id : null;
     });
-  }, []);
+    if (targetTask) {
+      void notificationService.notifyTaskAbandoned(targetTask.title);
+    }
+  }, [tasks]);
 
   const handleSelectTask = useCallback((id: string) => {
     setActiveTaskId((current) => (current === id ? null : id));
   }, []);
 
-  const timer = usePomodoroTimer(settings, activeTaskId, handleSessionRecorded);
+  const activeTaskTitle = useMemo(
+    () => tasks.find((t) => t.id === activeTaskId)?.title ?? null,
+    [tasks, activeTaskId]
+  );
+
+  const timer = usePomodoroTimer(
+    settings,
+    activeTaskId,
+    handleSessionRecorded,
+    activeTaskTitle,
+    Boolean(authSession && isReady)
+  );
 
   useEffect(() => {
     if (!authSession) return;
@@ -169,14 +223,17 @@ export function App() {
 
   const handleAuthSuccess = useCallback(
     async (session: AuthSession) => {
+      const nextIdentity = session.userId ?? session.email;
+      loadedIdentityRef.current = nextIdentity;
       setAuthSession(session);
-      await loadUserData();
+      await loadUserData(true);
     },
     [loadUserData]
   );
 
   const handleLogout = useCallback(async () => {
     setMobileMenuOpen(false);
+    loadedIdentityRef.current = null;
     await authService.logout();
     setAuthSession(null);
     setTasks([]);
@@ -280,6 +337,7 @@ export function App() {
           {activeTab === 'about' && <AboutView themeName={settings.theme_name} />}
         </div>
       </main>
+      <OfflineIndicator />
     </div>
   );
 }
