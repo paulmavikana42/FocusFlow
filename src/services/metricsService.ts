@@ -259,20 +259,73 @@ function enqueueSyncOperation(op: SyncOperation): void {
     queue.push(op);
   }
   writeSyncQueue(queue);
+  if (isOnline()) {
+    scheduleRetryFlush();
+  }
+}
+
+function getErrorInfo(error: unknown): { code: string; status: number; message: string } {
+  if (!error || typeof error !== 'object') {
+    return { code: '', status: 0, message: String(error ?? '') };
+  }
+  const obj = error as Record<string, unknown>;
+  const code = String(obj.code ?? '');
+  const status = typeof obj.status === 'number' ? obj.status : Number(obj.statusCode ?? 0) || 0;
+  const message = String(obj.message ?? obj.details ?? obj.hint ?? '');
+  return { code, status, message };
+}
+
+function isJwtAuthError(error: unknown): boolean {
+  const { code, status, message } = getErrorInfo(error);
+  const lower = `${code} ${message}`.toLowerCase();
+  return (
+    status === 401 ||
+    code === 'PGRST301' ||
+    code === 'PGRST302' ||
+    lower.includes('jwt') ||
+    lower.includes('expired') ||
+    lower.includes('invalid token') ||
+    lower.includes('unauthorized')
+  );
 }
 
 function isSupabaseFailureRetryable(error: unknown): boolean {
   if (!isOnline() || isLikelyNetworkError(error)) return true;
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = String((error as { code?: unknown }).code ?? '');
-    // PostgREST / fetch failures often lack a Postgres SQLSTATE code or are 5xx/timeout
-    if (!code) return true;
-  }
+  if (isJwtAuthError(error)) return true;
+  const { code, status } = getErrorInfo(error);
+  if (!code && status === 0) return true;
+  if (status === 408 || status === 429 || status >= 500) return true;
   return false;
 }
 
+const RETRY_DELAYS_MS = [2000, 5000, 10000, 20000, 30000];
 let inFlightFlush: Promise<number> | null = null;
+let retryTimerId: ReturnType<typeof setTimeout> | null = null;
+let retryAttempt = 0;
 let onlineListenerRegistered = false;
+
+function clearRetryTimer(): void {
+  if (retryTimerId !== null) {
+    clearTimeout(retryTimerId);
+    retryTimerId = null;
+  }
+}
+
+function scheduleRetryFlush(resetBackoff = false): void {
+  if (typeof window === 'undefined' || !isOnline()) return;
+  if (resetBackoff) {
+    retryAttempt = 0;
+  }
+  clearRetryTimer();
+  const delay = RETRY_DELAYS_MS[Math.min(retryAttempt, RETRY_DELAYS_MS.length - 1)];
+  retryAttempt = Math.min(retryAttempt + 1, RETRY_DELAYS_MS.length - 1);
+  retryTimerId = setTimeout(() => {
+    retryTimerId = null;
+    if (readSyncQueue().length > 0 && isOnline()) {
+      void metricsService.flushSyncQueue();
+    }
+  }, delay);
+}
 
 function readLocalSessions(): PomodoroSession[] {
   const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
@@ -545,26 +598,138 @@ export const metricsService = {
     return readSyncQueue().length;
   },
 
+  subscribeToRemoteChanges(userId: string, onChange: () => void): () => void {
+    const client = supabase;
+    if (!isSupabaseConfigured || !client || !userId) {
+      return () => {};
+    }
+
+    try {
+      const channel = client
+        .channel(`focusflow-sync-${userId}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'tasks', filter: `user_id=eq.${userId}` },
+          () => onChange()
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'sessions', filter: `user_id=eq.${userId}` },
+          () => onChange()
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'user_settings', filter: `user_id=eq.${userId}` },
+          () => onChange()
+        )
+        .subscribe();
+
+      return () => {
+        void client.removeChannel(channel);
+      };
+    } catch {
+      return () => {};
+    }
+  },
+
   async flushSyncQueue(): Promise<number> {
     if (inFlightFlush) {
       return inFlightFlush;
     }
 
     inFlightFlush = (async () => {
-      if (!isSupabaseConfigured || !supabase || !isOnline()) {
+      const client = supabase;
+      if (!isSupabaseConfigured || !client || !isOnline()) {
         return readSyncQueue().length;
       }
 
+      const initialQueue = readSyncQueue();
+      if (initialQueue.length === 0) {
+        clearRetryTimer();
+        retryAttempt = 0;
+        return 0;
+      }
+
+      await authService.ensureFreshSession();
+
       const userId = await getCurrentUserId();
       if (!userId) {
+        scheduleRetryFlush();
         return readSyncQueue().length;
       }
 
       const queue = readSyncQueue();
-      if (queue.length === 0) return 0;
+      if (queue.length === 0) {
+        clearRetryTimer();
+        retryAttempt = 0;
+        return 0;
+      }
+
+      const executeOp = async (op: SyncOperation): Promise<{ error: unknown }> => {
+        if (op.type === 'upsert_settings') {
+          const res = await client.from('user_settings').upsert({
+            user_id: userId,
+            ...op.payload.settings,
+            updated_at: op.payload.updated_at,
+          });
+          return { error: res.error };
+        }
+        if (op.type === 'insert_session') {
+          const s = op.payload.session;
+          const insertPayload: Record<string, unknown> = {
+            user_id: userId,
+            task_id: s.task_id ?? null,
+            session_type: s.session_type,
+            planned_minutes: s.planned_minutes,
+            actual_seconds: s.actual_seconds,
+            status: s.status,
+            completed_at: s.completed_at,
+          };
+          if (isUuid(s.id)) {
+            insertPayload.id = s.id;
+          }
+          const res = await client.from('sessions').insert(insertPayload);
+          return { error: res.error };
+        }
+        if (op.type === 'insert_task') {
+          const t = op.payload.task;
+          const res = await client.from('tasks').insert({
+            id: t.id,
+            user_id: userId,
+            title: t.title,
+            estimated_pomodoros: t.estimated_pomodoros,
+            completed_pomodoros: t.completed_pomodoros,
+            status: t.status,
+            created_at: t.created_at,
+            completed_at: t.completed_at ?? null,
+          });
+          return { error: res.error };
+        }
+        if (op.type === 'update_task_status') {
+          const res = await client
+            .from('tasks')
+            .update({
+              status: op.payload.status,
+              completed_at: op.payload.completed_at,
+            })
+            .eq('id', op.payload.taskId)
+            .eq('user_id', userId);
+          return { error: res.error };
+        }
+        const res = await client
+          .from('tasks')
+          .update({
+            completed_pomodoros: op.payload.completed_pomodoros,
+          })
+          .eq('id', op.payload.taskId)
+          .eq('user_id', userId);
+        return { error: res.error };
+      };
 
       const remaining: SyncOperation[] = [];
       let networkFailed = false;
+      let syncedAny = false;
+      let refreshedMidFlush = false;
 
       for (let i = 0; i < queue.length; i++) {
         const op = queue[i];
@@ -574,85 +739,29 @@ export const metricsService = {
         }
 
         try {
-          if (op.type === 'upsert_settings') {
-            const { error } = await supabase.from('user_settings').upsert({
-              user_id: userId,
-              ...op.payload.settings,
-              updated_at: op.payload.updated_at,
-            });
-            if (error) {
-              if (isSupabaseFailureRetryable(error)) {
-                networkFailed = true;
-                remaining.push(op);
-              }
+          let { error } = await executeOp(op);
+
+          if (error && isJwtAuthError(error) && !refreshedMidFlush) {
+            refreshedMidFlush = true;
+            const refreshed = await authService.ensureFreshSession(true);
+            if (refreshed) {
+              ({ error } = await executeOp(op));
             }
-          } else if (op.type === 'insert_session') {
-            const s = op.payload.session;
-            const insertPayload: Record<string, unknown> = {
-              user_id: userId,
-              task_id: s.task_id ?? null,
-              session_type: s.session_type,
-              planned_minutes: s.planned_minutes,
-              actual_seconds: s.actual_seconds,
-              status: s.status,
-              completed_at: s.completed_at,
-            };
-            if (isUuid(s.id)) {
-              insertPayload.id = s.id;
-            }
-            const { error } = await supabase.from('sessions').insert(insertPayload);
-            if (error) {
-              const code = String((error as { code?: unknown }).code ?? '');
-              // 23505 = unique violation (already synced earlier)
-              if (code !== '23505' && isSupabaseFailureRetryable(error)) {
-                networkFailed = true;
-                remaining.push(op);
-              }
-            }
-          } else if (op.type === 'insert_task') {
-            const t = op.payload.task;
-            const { error } = await supabase.from('tasks').insert({
-              id: t.id,
-              user_id: userId,
-              title: t.title,
-              estimated_pomodoros: t.estimated_pomodoros,
-              completed_pomodoros: t.completed_pomodoros,
-              status: t.status,
-              created_at: t.created_at,
-              completed_at: t.completed_at ?? null,
-            });
-            if (error) {
-              const code = String((error as { code?: unknown }).code ?? '');
-              if (code !== '23505' && isSupabaseFailureRetryable(error)) {
-                networkFailed = true;
-                remaining.push(op);
-              }
-            }
-          } else if (op.type === 'update_task_status') {
-            const { error } = await supabase
-              .from('tasks')
-              .update({
-                status: op.payload.status,
-                completed_at: op.payload.completed_at,
-              })
-              .eq('id', op.payload.taskId)
-              .eq('user_id', userId);
-            if (error && isSupabaseFailureRetryable(error)) {
+          }
+
+          if (error) {
+            const { code } = getErrorInfo(error);
+            const isDuplicate =
+              (op.type === 'insert_session' || op.type === 'insert_task') &&
+              code === '23505';
+            if (isDuplicate) {
+              syncedAny = true;
+            } else if (isSupabaseFailureRetryable(error)) {
               networkFailed = true;
               remaining.push(op);
             }
-          } else if (op.type === 'increment_task_pomodoro') {
-            const { error } = await supabase
-              .from('tasks')
-              .update({
-                completed_pomodoros: op.payload.completed_pomodoros,
-              })
-              .eq('id', op.payload.taskId)
-              .eq('user_id', userId);
-            if (error && isSupabaseFailureRetryable(error)) {
-              networkFailed = true;
-              remaining.push(op);
-            }
+          } else {
+            syncedAny = true;
           }
         } catch (err) {
           if (isSupabaseFailureRetryable(err)) {
@@ -668,6 +777,18 @@ export const metricsService = {
       const newlyAdded = latestQueue.filter((q) => !processedIds.has(q.id));
       const finalQueue = [...remaining, ...newlyAdded];
       writeSyncQueue(finalQueue);
+
+      if (finalQueue.length === 0) {
+        clearRetryTimer();
+        retryAttempt = 0;
+      } else if (isOnline()) {
+        scheduleRetryFlush();
+      }
+
+      if (syncedAny && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('focusflow:remote-synced'));
+      }
+
       return finalQueue.length;
     })().finally(() => {
       inFlightFlush = null;
@@ -683,14 +804,25 @@ export const metricsService = {
       return readLocalSettings();
     }
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase && isOnline()) {
+    if (userId && client && isOnline()) {
+      await authService.ensureFreshSession();
       try {
-        const { data, error } = await supabase
-          .from('user_settings')
-          .select('*')
-          .eq('user_id', userId)
-          .maybeSingle();
+        const fetchSettings = () =>
+          client
+            .from('user_settings')
+            .select('*')
+            .eq('user_id', userId)
+            .maybeSingle();
+
+        let { data, error } = await fetchSettings();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await fetchSettings());
+          }
+        }
 
         if (!error && data) {
           const merged: UserSettings = {
@@ -710,7 +842,7 @@ export const metricsService = {
           const defaults = { ...DEFAULT_SETTINGS };
           const updatedAt = new Date().toISOString();
           writeLocalSettings(defaults);
-          const { error: upsertErr } = await supabase.from('user_settings').upsert({
+          const { error: upsertErr } = await client.from('user_settings').upsert({
             user_id: userId,
             ...defaults,
             updated_at: updatedAt,
@@ -738,9 +870,10 @@ export const metricsService = {
     const updated: UserSettings = { ...current, ...partial };
     writeLocalSettings(updated);
 
+    const client = supabase;
     const updatedAt = new Date().toISOString();
     const userId = await getCurrentUserId();
-    if (userId && supabase) {
+    if (userId && client) {
       if (!isOnline()) {
         enqueueSyncOperation({
           id: generateId(),
@@ -753,11 +886,21 @@ export const metricsService = {
       }
 
       try {
-        const { error } = await supabase.from('user_settings').upsert({
-          user_id: userId,
-          ...updated,
-          updated_at: updatedAt,
-        });
+        await authService.ensureFreshSession();
+        const runUpsert = () =>
+          client.from('user_settings').upsert({
+            user_id: userId,
+            ...updated,
+            updated_at: updatedAt,
+          });
+
+        let { error } = await runUpsert();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ error } = await runUpsert());
+          }
+        }
         if (error && isSupabaseFailureRetryable(error)) {
           enqueueSyncOperation({
             id: generateId(),
@@ -794,14 +937,25 @@ export const metricsService = {
       return readLocalSessions();
     }
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase && isOnline()) {
+    if (userId && client && isOnline()) {
+      await authService.ensureFreshSession();
       try {
-        const { data, error } = await supabase
-          .from('sessions')
-          .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
-          .eq('user_id', userId)
-          .order('completed_at', { ascending: true });
+        const fetchSessions = () =>
+          client
+            .from('sessions')
+            .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
+            .eq('user_id', userId)
+            .order('completed_at', { ascending: true });
+
+        let { data, error } = await fetchSessions();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await fetchSessions());
+          }
+        }
 
         if (!error && data) {
           const rows = data as PomodoroSession[];
@@ -830,8 +984,9 @@ export const metricsService = {
     };
     writeLocalSessions([...sessions, newSession]);
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase) {
+    if (userId && client) {
       if (!isOnline()) {
         enqueueSyncOperation({
           id: generateId(),
@@ -844,6 +999,7 @@ export const metricsService = {
       }
 
       try {
+        await authService.ensureFreshSession();
         const insertPayload: Record<string, unknown> = {
           user_id: userId,
           task_id: newSession.task_id ?? null,
@@ -857,11 +1013,20 @@ export const metricsService = {
           insertPayload.id = newSession.id;
         }
 
-        const { data, error } = await supabase
-          .from('sessions')
-          .insert(insertPayload)
-          .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
-          .single();
+        const runInsert = () =>
+          client
+            .from('sessions')
+            .insert(insertPayload)
+            .select('id, session_type, planned_minutes, actual_seconds, status, completed_at, task_id')
+            .single();
+
+        let { data, error } = await runInsert();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await runInsert());
+          }
+        }
 
         if (!error && data) {
           const saved = data as PomodoroSession;
@@ -908,14 +1073,25 @@ export const metricsService = {
       return readLocalTasks();
     }
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase && isOnline()) {
+    if (userId && client && isOnline()) {
+      await authService.ensureFreshSession();
       try {
-        const { data, error } = await supabase
-          .from('tasks')
-          .select('*')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false });
+        const fetchTasks = () =>
+          client
+            .from('tasks')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false });
+
+        let { data, error } = await fetchTasks();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await fetchTasks());
+          }
+        }
 
         if (!error && data) {
           const rows = data as Task[];
@@ -944,8 +1120,9 @@ export const metricsService = {
     const tasks = readLocalTasks();
     writeLocalTasks([newTask, ...tasks]);
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase) {
+    if (userId && client) {
       if (!isOnline()) {
         enqueueSyncOperation({
           id: generateId(),
@@ -958,20 +1135,30 @@ export const metricsService = {
       }
 
       try {
-        const { data, error } = await supabase
-          .from('tasks')
-          .insert({
-            id: newTask.id,
-            user_id: userId,
-            title: newTask.title,
-            estimated_pomodoros: newTask.estimated_pomodoros,
-            completed_pomodoros: newTask.completed_pomodoros,
-            status: newTask.status,
-            created_at: newTask.created_at,
-            completed_at: newTask.completed_at,
-          })
-          .select('*')
-          .single();
+        await authService.ensureFreshSession();
+        const runInsertTask = () =>
+          client
+            .from('tasks')
+            .insert({
+              id: newTask.id,
+              user_id: userId,
+              title: newTask.title,
+              estimated_pomodoros: newTask.estimated_pomodoros,
+              completed_pomodoros: newTask.completed_pomodoros,
+              status: newTask.status,
+              created_at: newTask.created_at,
+              completed_at: newTask.completed_at,
+            })
+            .select('*')
+            .single();
+
+        let { data, error } = await runInsertTask();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await runInsertTask());
+          }
+        }
 
         if (!error && data) {
           const saved = data as Task;
@@ -1022,8 +1209,9 @@ export const metricsService = {
       writeLocalTasks(next);
     }
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase) {
+    if (userId && client) {
       if (!isOnline()) {
         enqueueSyncOperation({
           id: generateId(),
@@ -1036,16 +1224,26 @@ export const metricsService = {
       }
 
       try {
-        const { data, error } = await supabase
-          .from('tasks')
-          .update({
-            status,
-            completed_at: completedAt,
-          })
-          .eq('id', id)
-          .eq('user_id', userId)
-          .select('*')
-          .maybeSingle();
+        await authService.ensureFreshSession();
+        const runUpdateStatus = () =>
+          client
+            .from('tasks')
+            .update({
+              status,
+              completed_at: completedAt,
+            })
+            .eq('id', id)
+            .eq('user_id', userId)
+            .select('*')
+            .maybeSingle();
+
+        let { data, error } = await runUpdateStatus();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await runUpdateStatus());
+          }
+        }
 
         if (!error && data) {
           const saved = data as Task;
@@ -1093,8 +1291,9 @@ export const metricsService = {
       writeLocalTasks(next);
     }
 
+    const client = supabase;
     const userId = await getCurrentUserId();
-    if (userId && supabase && updatedTask) {
+    if (userId && client && updatedTask) {
       const nextCount = (updatedTask as Task).completed_pomodoros;
       if (!isOnline()) {
         enqueueSyncOperation({
@@ -1108,15 +1307,25 @@ export const metricsService = {
       }
 
       try {
-        const { data, error } = await supabase
-          .from('tasks')
-          .update({
-            completed_pomodoros: nextCount,
-          })
-          .eq('id', id)
-          .eq('user_id', userId)
-          .select('*')
-          .maybeSingle();
+        await authService.ensureFreshSession();
+        const runIncrement = () =>
+          client
+            .from('tasks')
+            .update({
+              completed_pomodoros: nextCount,
+            })
+            .eq('id', id)
+            .eq('user_id', userId)
+            .select('*')
+            .maybeSingle();
+
+        let { data, error } = await runIncrement();
+        if (error && isJwtAuthError(error)) {
+          const refreshed = await authService.ensureFreshSession(true);
+          if (refreshed) {
+            ({ data, error } = await runIncrement());
+          }
+        }
 
         if (!error && data) {
           const saved = data as Task;
@@ -1557,7 +1766,20 @@ export const metricsService = {
 
 if (typeof window !== 'undefined' && !onlineListenerRegistered) {
   onlineListenerRegistered = true;
-  window.addEventListener('online', () => {
-    void metricsService.flushSyncQueue();
+  const triggerSyncIfPending = (resetBackoff = false) => {
+    if (readSyncQueue().length > 0 && isOnline()) {
+      if (resetBackoff) {
+        retryAttempt = 0;
+      }
+      void metricsService.flushSyncQueue();
+    }
+  };
+  window.addEventListener('online', () => triggerSyncIfPending(true));
+  window.addEventListener('focus', () => triggerSyncIfPending(false));
+  window.addEventListener('focusflow:wake', () => triggerSyncIfPending(true));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      triggerSyncIfPending(false);
+    }
   });
 }

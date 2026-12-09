@@ -1,4 +1,4 @@
-const { app, BrowserWindow, net, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, net, powerMonitor, protocol, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -104,6 +104,17 @@ app.whenReady().then(() => {
   });
 
   createMainWindow();
+
+  const notifyRendererWake = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      void mainWindow.webContents
+        .executeJavaScript('window.dispatchEvent(new Event("focusflow:wake"))')
+        .catch(() => {});
+    }
+  };
+
+  powerMonitor.on('resume', notifyRendererWake);
+  powerMonitor.on('unlock-screen', notifyRendererWake);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

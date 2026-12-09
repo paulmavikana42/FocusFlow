@@ -55,6 +55,8 @@ export function isLikelyNetworkError(err: unknown): boolean {
   );
 }
 
+let inFlightSessionRefresh: Promise<boolean> | null = null;
+
 export const authService = {
   isRemoteAuthEnabled(): boolean {
     return isSupabaseConfigured && Boolean(supabase);
@@ -62,6 +64,49 @@ export const authService = {
 
   getCachedSession(): AuthSession | null {
     return readLocalSession();
+  },
+
+  async ensureFreshSession(forceRefresh = false): Promise<boolean> {
+    if (!isSupabaseConfigured || !supabase) return true;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return false;
+    }
+
+    if (inFlightSessionRefresh) {
+      return inFlightSessionRefresh;
+    }
+
+    inFlightSessionRefresh = (async () => {
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        const currentSession = data?.session ?? null;
+
+        if (!error && currentSession) {
+          const expiresAtMs = (currentSession.expires_at ?? 0) * 1000;
+          if (!forceRefresh && expiresAtMs > Date.now() + 90_000) {
+            return true;
+          }
+        }
+
+        // Token missing, expired, expiring soon, or forced refresh: refresh safely once
+        const { data: refreshed, error: refreshErr } =
+          await supabase.auth.refreshSession();
+        if (!refreshErr && refreshed?.session) {
+          const mapped = mapSupabaseSession(refreshed.session);
+          if (mapped) {
+            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(mapped));
+          }
+          return true;
+        }
+        return Boolean(currentSession && !error);
+      } catch {
+        return false;
+      }
+    })().finally(() => {
+      inFlightSessionRefresh = null;
+    });
+
+    return inFlightSessionRefresh;
   },
 
   async getSession(): Promise<AuthSession | null> {
@@ -80,10 +125,18 @@ export const authService = {
           return readLocalSession();
         }
         if (!data.session) {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            return readLocalSession();
+          const cached = readLocalSession();
+          if (cached) {
+            if (typeof navigator !== 'undefined' && !navigator.onLine) {
+              return cached;
+            }
+            const recovered = await this.ensureFreshSession(true);
+            if (recovered) {
+              return readLocalSession();
+            }
+            // Keep cached session if offline/transient failure; explicit logout handles clearing
+            return cached;
           }
-          localStorage.removeItem(AUTH_STORAGE_KEY);
           return null;
         }
       } catch {

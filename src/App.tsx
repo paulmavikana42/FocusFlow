@@ -36,16 +36,25 @@ export function App() {
   const [isReady, setIsReady] = useState(false);
   const [statsRefreshTick, setStatsRefreshTick] = useState(0);
   const loadedIdentityRef = useRef<string | null>(null);
+  const inFlightBgSyncRef = useRef(false);
+  const lastBgSyncAtRef = useRef(0);
+  const settingsSnapshotRef = useRef('');
+  const sessionsSnapshotRef = useRef('');
+  const tasksSnapshotRef = useRef('');
 
   const loadUserData = useCallback(async (showLoader = true) => {
     if (showLoader) {
       setIsReady(false);
     }
-    const [loadedSettings, , loadedTasks] = await Promise.all([
+    const [loadedSettings, loadedSessions, loadedTasks] = await Promise.all([
       metricsService.getSettings(),
       metricsService.getSessions(),
       metricsService.getTasks(),
     ]);
+    settingsSnapshotRef.current = JSON.stringify(loadedSettings);
+    sessionsSnapshotRef.current = JSON.stringify(loadedSessions);
+    tasksSnapshotRef.current = JSON.stringify(loadedTasks);
+
     setSettings(loadedSettings);
     setTasks(loadedTasks);
     const persistedTaskId = getPersistedActiveTaskId();
@@ -74,6 +83,9 @@ export function App() {
       setAuthSession((prev) => {
         if (!nextSession) {
           loadedIdentityRef.current = null;
+          settingsSnapshotRef.current = '';
+          sessionsSnapshotRef.current = '';
+          tasksSnapshotRef.current = '';
           setTasks([]);
           setActiveTaskId(null);
           setSettings(DEFAULT_SETTINGS);
@@ -99,6 +111,67 @@ export function App() {
   const sessionIdentity = authSession
     ? authSession.userId ?? authSession.email
     : null;
+  const authUserId = authSession?.userId ?? null;
+
+  const syncAllInBackground = useCallback(
+    async (force = false) => {
+      if (!sessionIdentity || inFlightBgSyncRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const now = Date.now();
+      if (!force && now - lastBgSyncAtRef.current < 2500) return;
+
+      inFlightBgSyncRef.current = true;
+      lastBgSyncAtRef.current = now;
+      try {
+        await metricsService.flushSyncQueue();
+        const [latestSettings, latestSessions, latestTasks] = await Promise.all([
+          metricsService.getSettings(),
+          metricsService.getSessions(),
+          metricsService.getTasks(),
+        ]);
+
+        const nextSettingsJson = JSON.stringify(latestSettings);
+        const nextSessionsJson = JSON.stringify(latestSessions);
+        const nextTasksJson = JSON.stringify(latestTasks);
+
+        if (nextSettingsJson !== settingsSnapshotRef.current) {
+          settingsSnapshotRef.current = nextSettingsJson;
+          setSettings(latestSettings);
+          applyThemeVariables(latestSettings.theme_name, latestSettings.dark_mode);
+        }
+
+        const tasksChanged = nextTasksJson !== tasksSnapshotRef.current;
+        if (tasksChanged) {
+          tasksSnapshotRef.current = nextTasksJson;
+          setTasks(latestTasks);
+          setActiveTaskId((current) => {
+            if (
+              current &&
+              latestTasks.some((t) => t.id === current && t.status === 'pending')
+            ) {
+              return current;
+            }
+            const persistedId = getPersistedActiveTaskId();
+            const persistedPending = persistedId
+              ? latestTasks.find((t) => t.id === persistedId && t.status === 'pending')
+              : undefined;
+            if (persistedPending) return persistedPending.id;
+            const firstPending = latestTasks.find((t) => t.status === 'pending');
+            return firstPending ? firstPending.id : null;
+          });
+        }
+
+        const sessionsChanged = nextSessionsJson !== sessionsSnapshotRef.current;
+        if (sessionsChanged || tasksChanged) {
+          sessionsSnapshotRef.current = nextSessionsJson;
+          setStatsRefreshTick((t) => t + 1);
+        }
+      } finally {
+        inFlightBgSyncRef.current = false;
+      }
+    },
+    [sessionIdentity]
+  );
 
   useEffect(() => {
     if (!sessionIdentity) return;
@@ -107,19 +180,63 @@ export function App() {
     void loadUserData(true);
   }, [sessionIdentity, loadUserData]);
 
-  // Silently flush queue and refresh metrics when connectivity returns
+  // Automatic fluid sync on reconnect, OS wake, focus, visibility, Realtime & light polling
   useEffect(() => {
     if (!sessionIdentity) return;
-    const handleOnline = () => {
-      void metricsService.flushSyncQueue().then(async () => {
-        const latestTasks = await metricsService.getTasks();
-        setTasks(latestTasks);
-        setStatsRefreshTick((t) => t + 1);
-      });
+
+    let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleOnline = () => void syncAllInBackground(true);
+    const handleWake = () => void syncAllInBackground(true);
+    const handleFocus = () => void syncAllInBackground(false);
+    const handleRemoteSynced = () => void syncAllInBackground(true);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        void syncAllInBackground(false);
+      }
     };
+
     window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
-  }, [sessionIdentity]);
+    window.addEventListener('focusflow:wake', handleWake);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('focusflow:remote-synced', handleRemoteSynced);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const pollInterval = setInterval(() => {
+      if (!document.hidden && navigator.onLine !== false) {
+        void syncAllInBackground(false);
+      }
+    }, 20_000);
+
+    const unsubscribeRealtime = authUserId
+      ? metricsService.subscribeToRemoteChanges(authUserId, () => {
+          if (realtimeTimer !== null) {
+            clearTimeout(realtimeTimer);
+          }
+          realtimeTimer = setTimeout(() => {
+            realtimeTimer = null;
+            void syncAllInBackground(true);
+          }, 350);
+        })
+      : () => {};
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focusflow:wake', handleWake);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('focusflow:remote-synced', handleRemoteSynced);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(pollInterval);
+      if (realtimeTimer !== null) {
+        clearTimeout(realtimeTimer);
+      }
+      unsubscribeRealtime();
+    };
+  }, [sessionIdentity, authUserId, syncAllInBackground]);
+
+  useEffect(() => {
+    if (!sessionIdentity || !isReady) return;
+    void syncAllInBackground(false);
+  }, [activeTab, sessionIdentity, isReady, syncAllInBackground]);
 
   useEffect(() => {
     applyThemeVariables(settings.theme_name, settings.dark_mode);
@@ -127,6 +244,7 @@ export function App() {
 
   const refreshTasks = useCallback(async () => {
     const latest = await metricsService.getTasks();
+    tasksSnapshotRef.current = JSON.stringify(latest);
     setTasks(latest);
   }, []);
 
