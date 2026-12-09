@@ -190,6 +190,17 @@ cp .env.example .env
 npm run dev
 ```
 
+### Installation pour utilisation classique sur Windows 
+
+Aller sur le site avec Microsoft edge :
+https://focusflow-ten-khaki.vercel.app
+
+Dans la barre des tâches il y’aura une icône installée et suivez les indications du navigateur 
+
+
+
+
+
 ### Scripts disponibles
 
 | Script | Description |
