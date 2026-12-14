@@ -1,8 +1,9 @@
-import { handleAiInsightsRequest } from '../server/aiInsights';
+import { GoogleGenAI, Type } from '@google/genai';
 
 interface ServerlessRequest {
   method?: string;
   body?: unknown;
+  on?: (event: string, listener: (chunk: unknown) => void) => void;
 }
 
 interface ServerlessResponse {
@@ -12,6 +13,76 @@ interface ServerlessResponse {
   end: () => void;
 }
 
+interface AnalyticsSummaryPayload {
+  totalFocusSessions: number;
+  completedFocusSessions: number;
+  skippedOrResetSessions: number;
+  successRatePercent: number;
+  totalFocusHours: number;
+  currentStreakDays: number;
+  activeDaysLast14: number;
+  peakHourWindow: string;
+  completedTasksCount: number;
+  abandonedTasksCount: number;
+  pendingTasksCount: number;
+  taskCompletionRatePercent: number;
+  estimatedVsCompletedRatio: number;
+  avgEstimatedCompleted: number;
+  avgActualCompleted?: number;
+  avgEstimatedAbandoned: number;
+}
+
+function getConfiguredGeminiApiKey(): string | null {
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw || raw === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return raw;
+}
+
+function stripMarkdownFences(text: string): string {
+  const trimmed = text.trim();
+  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fencedMatch ? fencedMatch[1].trim() : trimmed;
+}
+
+async function readRequestBody(req: ServerlessRequest): Promise<unknown> {
+  if (req.body !== undefined) {
+    if (typeof req.body === 'string') {
+      return JSON.parse(req.body);
+    }
+    return req.body;
+  }
+
+  if (typeof req.on !== 'function') {
+    return undefined;
+  }
+
+  return await new Promise<unknown>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on?.('data', (chunk: unknown) => {
+      chunks.push(
+        typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array)
+      );
+    });
+    req.on?.('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve(undefined);
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on?.('error', (err: unknown) => {
+      reject(err);
+    });
+  });
+}
+
 export default async function handler(
   req: ServerlessRequest,
   res: ServerlessResponse
@@ -19,27 +90,139 @@ export default async function handler(
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
-  if (req.method === 'OPTIONS') {
-    res.status(204).end();
-    return;
-  }
+  try {
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
 
-  if (req.method !== 'POST') {
-    res.status(405).json({ error: 'Méthode non autorisée.' });
-    return;
-  }
+    if (req.method !== 'POST') {
+      res.status(405).json({ error: 'Méthode non autorisée.' });
+      return;
+    }
 
-  let parsedBody: unknown = req.body;
-  if (typeof req.body === 'string') {
+    const apiKey = getConfiguredGeminiApiKey();
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'La clé GEMINI_API_KEY n’est pas configurée sur Vercel. Vérifiez que la variable s’appelle exactement GEMINI_API_KEY puis redéployez.',
+      });
+      return;
+    }
+
+    let parsedBody: unknown;
     try {
-      parsedBody = JSON.parse(req.body);
+      parsedBody = await readRequestBody(req);
     } catch {
       res.status(400).json({ error: 'Corps JSON invalide.' });
       return;
     }
-  }
 
-  const result = await handleAiInsightsRequest(parsedBody);
-  res.status(result.status).json(result.body);
+    const summary = parsedBody as Partial<AnalyticsSummaryPayload> | undefined;
+    if (!summary || typeof summary.totalFocusSessions !== 'number') {
+      res.status(400).json({ error: 'Données analytiques invalides.' });
+      return;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const prompt = [
+      'Analyse ces métriques Pomodoro et de gestion de tâches pour un utilisateur de FocusFlow.',
+      'Rédige une analyse structurée en français, concise, pédagogique et actionnable.',
+      'Contraintes :',
+      '- Chaque titre fait 2 à 5 mots.',
+      '- Chaque corps fait 2 phrases courtes maximum, en citant des chiffres précis.',
+      '- Pour "tasksBody", sois très pédagogue : explique concrètement le rapport entre les Pomodoros réellement effectués (avgActualCompleted) et les Pomodoros estimés (avgEstimatedCompleted) ainsi que le pourcentage (estimatedVsCompletedRatio * 100), afin que l’utilisateur comprenne immédiatement s’il termine plus vite que prévu, dans les temps ou plus lentement que prévu (ex : "En moyenne, vous terminez une tâche en X Pomodoro(s) au lieu de Y prévu(s)...").',
+      '- N’utilise pas d’émojis.',
+      `Métriques : ${JSON.stringify(summary)}`,
+    ].join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        systemInstruction:
+          'Tu es un coach de productivité expert en méthode Pomodoro. Réponds uniquement en JSON valide en français, sans markdown.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            regularityTitle: {
+              type: Type.STRING,
+              description: 'Titre court sur la régularité et le rythme.',
+            },
+            regularityBody: {
+              type: Type.STRING,
+              description:
+                'Analyse de la régularité, du taux de réussite et du créneau horaire pic.',
+            },
+            tasksTitle: {
+              type: Type.STRING,
+              description:
+                'Titre court sur le taux de tâches abouties et le réalisme des estimations.',
+            },
+            tasksBody: {
+              type: Type.STRING,
+              description:
+                'Explication pédagogique comparant le nombre moyen de Pomodoros réels vs estimés par tâche clôturée et ce que cela signifie.',
+            },
+            recommendationTitle: {
+              type: Type.STRING,
+              description: 'Titre court de la recommandation prioritaire.',
+            },
+            recommendationBody: {
+              type: Type.STRING,
+              description:
+                'Conseil concret et immédiatement applicable pour la prochaine session.',
+            },
+          },
+          required: [
+            'regularityTitle',
+            'regularityBody',
+            'tasksTitle',
+            'tasksBody',
+            'recommendationTitle',
+            'recommendationBody',
+          ],
+        },
+      },
+    });
+
+    const cleanedText = stripMarkdownFences(response.text ?? '');
+    if (!cleanedText) {
+      res.status(502).json({ error: 'Réponse vide du service Gemini.' });
+      return;
+    }
+
+    const parsed = JSON.parse(cleanedText) as Record<string, string>;
+    if (!parsed.regularityBody || !parsed.tasksBody || !parsed.recommendationBody) {
+      res.status(502).json({ error: 'Réponse incomplète du service Gemini.' });
+      return;
+    }
+
+    res.status(200).json({
+      regularityTitle: parsed.regularityTitle || 'Régularité & Rythme',
+      regularityBody: parsed.regularityBody,
+      tasksTitle: parsed.tasksTitle || 'Tâches & Estimation',
+      tasksBody: parsed.tasksBody,
+      recommendationTitle:
+        parsed.recommendationTitle || 'Recommandation actionnable',
+      recommendationBody: parsed.recommendationBody,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Erreur interne lors de l’appel à Gemini.';
+    res.status(502).json({ error: message });
+  }
 }

@@ -1794,7 +1794,7 @@ export const metricsService = {
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.toLowerCase().includes('application/json')) {
         throw new Error(
-          'Le service Gemini (/api/ai-insights) n’a pas répondu en JSON. Vérifiez le déploiement de la fonction API.'
+          `Le service Gemini (/api/ai-insights) a répondu avec HTTP ${response.status} au lieu de JSON. Vérifiez le déploiement de la fonction API.`
         );
       }
 
