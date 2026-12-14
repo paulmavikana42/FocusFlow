@@ -105,9 +105,17 @@ export default async function handler(
 
     const apiKey = getConfiguredGeminiApiKey();
     if (!apiKey) {
+      const detectedGeminiKeys = Object.keys(process.env)
+        .filter((k) => k.toUpperCase().includes('GEMINI'))
+        .map((k) => {
+          const len = (process.env[k] ?? '').trim().length;
+          return `${k}(${len > 0 ? 'non-vide' : 'vide'})`;
+        });
+      const vercelEnv = process.env.VERCEL_ENV || 'inconnu';
       res.status(503).json({
-        error:
-          'La clé GEMINI_API_KEY n’est pas configurée sur Vercel. Vérifiez que la variable s’appelle exactement GEMINI_API_KEY puis redéployez.',
+        error: `La clé GEMINI_API_KEY est absente côté serveur (env: ${vercelEnv}, clés détectées: ${
+          detectedGeminiKeys.length > 0 ? detectedGeminiKeys.join(', ') : 'aucune'
+        }). Vérifiez le bon projet Vercel, cochez Production + Preview, puis redéployez sans cache.`,
       });
       return;
     }
