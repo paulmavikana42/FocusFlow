@@ -517,7 +517,13 @@ export function App() {
             />
           )}
 
-          {activeTab === 'about' && <AboutView themeName={settings.theme_name} />}
+          {activeTab === 'about' && (
+            <AboutView
+              themeName={settings.theme_name}
+              settings={settings}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
         </div>
       </main>
       <OfflineIndicator />

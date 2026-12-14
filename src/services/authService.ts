@@ -251,6 +251,7 @@ export const authService = {
 
   async logout(): Promise<void> {
     localStorage.removeItem(AUTH_STORAGE_KEY);
+    localStorage.removeItem('focusflow_ai_insights_v1');
     if (isSupabaseConfigured && supabase) {
       try {
         await supabase.auth.signOut();
@@ -268,6 +269,7 @@ export const authService = {
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         localStorage.removeItem(AUTH_STORAGE_KEY);
+        localStorage.removeItem('focusflow_ai_insights_v1');
         callback(null);
         return;
       }

@@ -1,4 +1,23 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+let cachedClientKey: string | null = null;
+let cachedClient: GoogleGenAI | null = null;
+
+function getGeminiClient(apiKey: string): GoogleGenAI {
+  if (cachedClient && cachedClientKey === apiKey) {
+    return cachedClient;
+  }
+  cachedClient = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedClientKey = apiKey;
+  return cachedClient;
+}
 
 interface ServerlessRequest {
   method?: string;
@@ -134,30 +153,22 @@ export default async function handler(
       return;
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    const ai = getGeminiClient(apiKey);
 
     const prompt = [
-      'Analyse ces métriques Pomodoro et de gestion de tâches pour un utilisateur de FocusFlow.',
-      'Rédige une analyse structurée en français, concise, pédagogique et actionnable.',
-      'Contraintes :',
-      '- Chaque titre fait 2 à 5 mots.',
-      '- Chaque corps fait 2 phrases courtes maximum, en citant des chiffres précis.',
-      '- Pour "tasksBody", sois très pédagogue : explique concrètement le rapport entre les Pomodoros réellement effectués (avgActualCompleted) et les Pomodoros estimés (avgEstimatedCompleted) ainsi que le pourcentage (estimatedVsCompletedRatio * 100), afin que l’utilisateur comprenne immédiatement s’il termine plus vite que prévu, dans les temps ou plus lentement que prévu (ex : "En moyenne, vous terminez une tâche en X Pomodoro(s) au lieu de Y prévu(s)...").',
-      '- N’utilise pas d’émojis.',
-      `Métriques : ${JSON.stringify(summary)}`,
+      'Analyse ces métriques FocusFlow (Pomodoro + tâches) en français, de façon concise, pédagogue et actionnable.',
+      'Règles : titres de 2 à 5 mots ; corps de 2 phrases courtes max avec chiffres exacts ; aucun émoji.',
+      'Pour "tasksBody", explique concrètement le rapport entre Pomodoros réels (avgActualCompleted) et estimés (avgEstimatedCompleted) ainsi que le % (estimatedVsCompletedRatio * 100), pour que l’utilisateur comprenne s’il va plus vite, pile dans les temps ou moins vite que prévu.',
+      `Données : ${JSON.stringify(summary)}`,
     ].join('\n');
 
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
         systemInstruction:
           'Tu es un coach de productivité expert en méthode Pomodoro. Réponds uniquement en JSON valide en français, sans markdown.',
         responseMimeType: 'application/json',

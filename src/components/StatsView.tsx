@@ -73,7 +73,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const prevStatsPeriodRef = useRef<StatsPeriod>(statsPeriod);
   const prevHistoryPeriodRef = useRef<HistoryPeriod>(historyPeriod);
 
-  const [aiInsights, setAiInsights] = useState<AIInsights | null>(null);
+  const [aiInsights, setAiInsights] = useState<AIInsights | null>(() =>
+    metricsService.getCachedAIInsights()
+  );
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 

@@ -98,6 +98,7 @@ const SETTINGS_STORAGE_KEY = 'focusflow_settings_v1';
 const SESSIONS_STORAGE_KEY = 'focusflow_sessions_v1';
 const TASKS_STORAGE_KEY = 'focusflow_tasks_v1';
 const SYNC_QUEUE_STORAGE_KEY = 'focusflow_sync_queue_v1';
+const AI_INSIGHTS_STORAGE_KEY = 'focusflow_ai_insights_v1';
 
 export const DEFAULT_SETTINGS: UserSettings = {
   focus_minutes: 25,
@@ -373,6 +374,35 @@ function readLocalSettings(): UserSettings {
 
 function writeLocalSettings(settings: UserSettings): void {
   localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+}
+
+function readCachedAIInsights(): AIInsights | null {
+  if (typeof localStorage === 'undefined') return null;
+  const raw = localStorage.getItem(AI_INSIGHTS_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AIInsights>;
+    if (
+      parsed &&
+      typeof parsed.regularityBody === 'string' &&
+      typeof parsed.tasksBody === 'string' &&
+      typeof parsed.recommendationBody === 'string'
+    ) {
+      return parsed as AIInsights;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedAIInsights(insights: AIInsights): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(AI_INSIGHTS_STORAGE_KEY, JSON.stringify(insights));
+  } catch {
+    // Ignore quota errors
+  }
 }
 
 function calculateStreak(sessions: PomodoroSession[]): number {
@@ -986,6 +1016,10 @@ export const metricsService = {
 
   getCachedHistoryOverview(period: HistoryPeriod): HistoryOverview {
     return buildHistoryOverview(readLocalSessions(), period);
+  },
+
+  getCachedAIInsights(): AIInsights | null {
+    return readCachedAIInsights();
   },
 
   getPendingSyncCount(): number {
@@ -1758,11 +1792,17 @@ export const metricsService = {
   },
 
   async generateAIInsights(): Promise<AIInsights> {
-    const [sessions, tasks] = await Promise.all([this.getSessions(), this.getTasks()]);
+    let sessions = readLocalSessions();
+    let tasks = readLocalTasks();
+    if (sessions.length === 0 && tasks.length === 0 && isOnline()) {
+      [sessions, tasks] = await Promise.all([this.getSessions(), this.getTasks()]);
+    }
     const summary = computeAnalyticsSummary(sessions, tasks);
 
     if (!isOnline()) {
-      return buildLocalAIInsights(summary);
+      const localInsights = buildLocalAIInsights(summary);
+      writeCachedAIInsights(localInsights);
+      return localInsights;
     }
 
     const configuredBase = (
@@ -1817,7 +1857,7 @@ export const metricsService = {
         throw new Error('Réponse incomplète du service Gemini.');
       }
 
-      return {
+      const insights: AIInsights = {
         regularityTitle: payload.regularityTitle || 'Régularité & Rythme',
         regularityBody: payload.regularityBody,
         tasksTitle: payload.tasksTitle || 'Tâches & Estimation',
@@ -1828,9 +1868,13 @@ export const metricsService = {
         source: 'gemini',
         generatedAt: new Date().toISOString(),
       };
+      writeCachedAIInsights(insights);
+      return insights;
     } catch (err) {
       if (!isOnline() || isLikelyNetworkError(err)) {
-        return buildLocalAIInsights(summary);
+        const localInsights = buildLocalAIInsights(summary);
+        writeCachedAIInsights(localInsights);
+        return localInsights;
       }
       throw err instanceof Error
         ? err
