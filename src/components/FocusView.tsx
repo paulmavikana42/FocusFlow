@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { NextSessionPreview } from '../hooks/usePomodoroTimer';
 import { SessionType, Task, ThemeName } from '../services/metricsService';
-import { THEME_PALETTES } from '../utils/themes';
+import { hexToRgba, THEME_PALETTES } from '../utils/themes';
 import { HelpTooltip } from './HelpTooltip';
 
 interface FocusViewProps {
@@ -74,7 +74,7 @@ export const FocusView: React.FC<FocusViewProps> = ({
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
-  const [newTaskEstimate, setNewTaskEstimate] = useState<number>(1);
+  const [newTaskEstimateInput, setNewTaskEstimateInput] = useState<string>('1');
   const [isCreating, setIsCreating] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const palette = THEME_PALETTES[themeName] ?? THEME_PALETTES.Violet;
@@ -116,11 +116,15 @@ export const FocusView: React.FC<FocusViewProps> = ({
     e.preventDefault();
     const trimmed = newTaskTitle.trim();
     if (!trimmed || isCreating) return;
+    const parsedEstimate = parseInt(newTaskEstimateInput, 10);
+    const clampedEstimate = Number.isFinite(parsedEstimate)
+      ? Math.max(1, Math.min(99, parsedEstimate))
+      : 1;
     setIsCreating(true);
     try {
-      await onCreateTask(trimmed, newTaskEstimate);
+      await onCreateTask(trimmed, clampedEstimate);
       setNewTaskTitle('');
-      setNewTaskEstimate(1);
+      setNewTaskEstimateInput('1');
     } finally {
       setIsCreating(false);
     }
@@ -210,17 +214,24 @@ export const FocusView: React.FC<FocusViewProps> = ({
       <div className="flex flex-col items-center justify-center gap-7">
         <div className="relative flex items-center justify-center">
           <div
-            className="pointer-events-none absolute h-64 w-64 rounded-full blur-3xl transition-opacity duration-500"
+            className="pointer-events-none absolute h-[380px] w-[380px] rounded-full transition-opacity duration-500"
             style={{
-              background: palette.accentSoft,
-              opacity: isRunning ? 0.95 : 0.45,
+              background: `radial-gradient(circle at center, ${hexToRgba(
+                palette.accent,
+                0.22
+              )} 0%, ${hexToRgba(palette.accent, 0.12)} 28%, ${hexToRgba(
+                palette.accent,
+                0.045
+              )} 54%, ${hexToRgba(palette.accent, 0)} 74%)`,
+              opacity: isRunning ? 1 : 0.5,
             }}
           />
 
-          <svg width={size} height={size} className="-rotate-90 transform">
+          <svg width={size} height={size} className="-rotate-90 transform overflow-visible">
             <defs>
               <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor={palette.ringEnd} />
+                <stop offset="50%" stopColor={palette.accentLight} />
                 <stop offset="100%" stopColor={palette.ringStart} />
               </linearGradient>
             </defs>
@@ -237,15 +248,25 @@ export const FocusView: React.FC<FocusViewProps> = ({
               cy={size / 2}
               r={radius}
               fill="none"
+              stroke={palette.accentLight}
+              strokeOpacity="0.16"
+              strokeWidth={strokeWidth + 8}
+              strokeLinecap="round"
+              strokeDasharray={circumference}
+              strokeDashoffset={dashOffset}
+              className="transition-[stroke-dashoffset] duration-300 ease-out"
+            />
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={radius}
+              fill="none"
               stroke={`url(#${gradId})`}
               strokeWidth={strokeWidth}
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={dashOffset}
               className="transition-[stroke-dashoffset] duration-300 ease-out"
-              style={{
-                filter: `drop-shadow(0 0 10px ${palette.accentGlow})`,
-              }}
             />
           </svg>
 
@@ -365,7 +386,7 @@ export const FocusView: React.FC<FocusViewProps> = ({
                 <p className="font-semibold text-white">Comment gérer vos tâches ?</p>
                 <ul className="mt-1.5 space-y-1 text-[11px] text-[#B8B2CC]">
                   <li>
-                    <strong className="text-white">Estimations (🍅) :</strong> prévoyez entre 1 et 4 blocs Pomodoro par tâche.
+                    <strong className="text-white">Estimations :</strong> saisissez le nombre de blocs Pomodoro prévus pour chaque tâche.
                   </li>
                   <li>
                     <strong className="text-white">Tâche active :</strong> cliquez sur une ligne pour la lier au minuteur en cours.
@@ -401,23 +422,44 @@ export const FocusView: React.FC<FocusViewProps> = ({
               }}
             />
 
-            <select
-              aria-label="Estimation en Pomodoros"
-              value={newTaskEstimate}
-              onChange={(e) => setNewTaskEstimate(Number(e.target.value))}
-              className="shrink-0 rounded-xl border px-2.5 py-2 text-xs font-medium outline-none transition focus:border-violet-500"
+            <div
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 transition focus-within:border-violet-500"
               style={{
                 backgroundColor: 'var(--ff-subtle-surface)',
                 borderColor: 'var(--ff-border)',
-                color: 'var(--ff-text)',
               }}
+              title="Nombre de Pomodoros estimés"
             >
-              {[1, 2, 3, 4].map((n) => (
-                <option key={n} value={n}>
-                  {n} 🍅
-                </option>
-              ))}
-            </select>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                step={1}
+                inputMode="numeric"
+                aria-label="Nombre de Pomodoros estimés"
+                value={newTaskEstimateInput}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/[^\d]/g, '').slice(0, 2);
+                  setNewTaskEstimateInput(raw);
+                }}
+                onBlur={() => {
+                  const n = parseInt(newTaskEstimateInput, 10);
+                  if (!Number.isFinite(n) || n < 1) {
+                    setNewTaskEstimateInput('1');
+                  } else if (n > 99) {
+                    setNewTaskEstimateInput('99');
+                  }
+                }}
+                className="w-8 bg-transparent text-center text-xs font-semibold tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                style={{ color: 'var(--ff-text)' }}
+              />
+              <span
+                className="text-[11px] font-medium select-none"
+                style={{ color: 'var(--ff-text-muted)' }}
+              >
+                blocs
+              </span>
+            </div>
 
             <button
               type="submit"

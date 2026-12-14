@@ -1,10 +1,21 @@
-const { app, BrowserWindow, net, powerMonitor, protocol, session, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  net,
+  Notification,
+  powerMonitor,
+  protocol,
+  session,
+  shell,
+} = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
 const DIST_DIR = path.resolve(__dirname, '../dist');
 const ICON_PATH = path.resolve(__dirname, 'assets/icon.png');
+const PRELOAD_PATH = path.resolve(__dirname, 'preload.cjs');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -24,6 +35,50 @@ if (!singleInstanceLock) {
 }
 
 let mainWindow = null;
+const scheduledNotifications = new Map();
+const firedNotificationTags = new Set();
+
+function showDesktopNotification({ title, body, tag }) {
+  if (!title || !Notification.isSupported()) return;
+  if (tag) {
+    clearDesktopNotificationTimer(tag);
+    if (firedNotificationTags.has(tag)) return;
+    firedNotificationTags.add(tag);
+    if (firedNotificationTags.size > 50) {
+      const oldest = firedNotificationTags.values().next().value;
+      if (oldest) firedNotificationTags.delete(oldest);
+    }
+  }
+  const notification = new Notification({
+    title: String(title),
+    body: body ? String(body) : '',
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+  });
+  notification.on('click', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
+    }
+  });
+  notification.show();
+}
+
+function clearDesktopNotificationTimer(tag) {
+  if (!tag) {
+    for (const timerId of scheduledNotifications.values()) {
+      clearTimeout(timerId);
+    }
+    scheduledNotifications.clear();
+    return;
+  }
+  const existing = scheduledNotifications.get(tag);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    scheduledNotifications.delete(tag);
+  }
+}
 
 function resolveDistFile(requestUrl) {
   const parsed = new URL(requestUrl);
@@ -54,6 +109,7 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: fs.existsSync(PRELOAD_PATH) ? PRELOAD_PATH : undefined,
     },
   });
 
@@ -89,6 +145,30 @@ app.whenReady().then(() => {
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.focusflow.desktop');
   }
+
+  ipcMain.on('focusflow:show-notification', (_event, payload) => {
+    if (payload && typeof payload === 'object') {
+      showDesktopNotification(payload);
+    }
+  });
+
+  ipcMain.on('focusflow:schedule-notification', (_event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const { tag, fireAt, title, body } = payload;
+    if (!tag || typeof fireAt !== 'number' || !title) return;
+    clearDesktopNotificationTimer();
+    const delay = Math.max(0, fireAt - Date.now());
+    const timerId = setTimeout(() => {
+      scheduledNotifications.delete(tag);
+      showDesktopNotification({ title, body, tag });
+    }, delay);
+    scheduledNotifications.set(tag, timerId);
+  });
+
+  ipcMain.on('focusflow:cancel-notification', (_event, payload) => {
+    const tag = payload && typeof payload === 'object' ? payload.tag : undefined;
+    clearDesktopNotificationTimer(tag);
+  });
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     if (permission === 'notifications') {

@@ -436,6 +436,7 @@ interface AnalyticsSummaryPayload {
   taskCompletionRatePercent: number;
   estimatedVsCompletedRatio: number;
   avgEstimatedCompleted: number;
+  avgActualCompleted: number;
   avgEstimatedAbandoned: number;
 }
 
@@ -510,6 +511,10 @@ function computeAnalyticsSummary(
     completedTasks.length > 0
       ? Number((estSumCompleted / completedTasks.length).toFixed(1))
       : 0;
+  const avgActualCompleted =
+    completedTasks.length > 0
+      ? Number((realSumCompleted / completedTasks.length).toFixed(1))
+      : 0;
   const avgEstimatedAbandoned =
     abandonedTasks.length > 0
       ? Number(
@@ -535,8 +540,13 @@ function computeAnalyticsSummary(
     taskCompletionRatePercent,
     estimatedVsCompletedRatio,
     avgEstimatedCompleted,
+    avgActualCompleted,
     avgEstimatedAbandoned,
   };
+}
+
+function formatAvgBlocks(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1).replace('.', ',');
 }
 
 function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
@@ -552,17 +562,19 @@ function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
   if (summary.completedTasksCount + summary.abandonedTasksCount === 0) {
     tasksTitle = 'Aucune tâche clôturée';
     tasksBody =
-      'Associez vos tâches actives au minuteur pour mesurer votre précision entre temps estimé et Pomodoros réels.';
+      'Associez vos tâches actives au minuteur pour comparer le nombre de Pomodoros prévus au temps réellement passé.';
   } else {
     const ratioPct = Math.round(summary.estimatedVsCompletedRatio * 100);
+    const actualStr = formatAvgBlocks(summary.avgActualCompleted);
+    const estStr = formatAvgBlocks(summary.avgEstimatedCompleted);
     const precisionLabel =
       summary.estimatedVsCompletedRatio > 1.15
-        ? 'vous sous-estimez légèrement la durée réelle'
+        ? 'vous passez un peu plus de temps que prévu sur chaque tâche'
         : summary.estimatedVsCompletedRatio < 0.85
-        ? 'vous terminez plus vite que prévu'
-        : 'vos estimations sont très précises';
+        ? 'vous finissez plus vite que vos prévisions'
+        : 'vos estimations collent très bien à la réalité';
     tasksTitle = `${summary.taskCompletionRatePercent}% de tâches abouties`;
-    tasksBody = `${summary.completedTasksCount} complétée(s) vs ${summary.abandonedTasksCount} abandonnée(s). Ratio réel/estimé à ${ratioPct}% : ${precisionLabel}.`;
+    tasksBody = `${summary.completedTasksCount} complétée(s) et ${summary.abandonedTasksCount} abandonnée(s). En moyenne, vous réalisez ${actualStr} Pomodoro(s) par tâche pour ${estStr} prévu(s) (soit ${ratioPct}% du temps estimé) : ${precisionLabel}.`;
   }
 
   let recommendationTitle = 'Action prioritaire';
@@ -572,7 +584,11 @@ function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
     summary.avgEstimatedAbandoned > summary.avgEstimatedCompleted + 0.5
   ) {
     recommendationTitle = 'Découpez les gros chantiers';
-    recommendationBody = `Vos tâches abandonnées visent en moyenne ${summary.avgEstimatedAbandoned} 🍅 contre ${summary.avgEstimatedCompleted} 🍅 pour celles réussies. Limitez chaque tâche à 1–2 🍅 et planifiez-la sur votre créneau pic (${summary.peakHourWindow}).`;
+    recommendationBody = `Vos tâches abandonnées visent en moyenne ${formatAvgBlocks(
+      summary.avgEstimatedAbandoned
+    )} Pomodoro(s) contre ${formatAvgBlocks(
+      summary.avgEstimatedCompleted
+    )} pour celles réussies. Limitez chaque tâche à 1–2 blocs et planifiez-la sur votre créneau pic (${summary.peakHourWindow}).`;
   } else if (summary.successRatePercent < 80) {
     recommendationTitle = 'Sécurisez vos blocs';
     recommendationBody = `Avec ${summary.skippedOrResetSessions} sessions interrompues, essayez de placer vos tâches complexes sur ${summary.peakHourWindow} et activez une durée focus légèrement plus courte si besoin.`;
@@ -1488,7 +1504,7 @@ export const metricsService = {
     const newTask: Task = {
       id: generateId(),
       title: trimmed || 'Nouvelle tâche',
-      estimated_pomodoros: Math.max(1, Math.min(8, Math.round(estimatedPomodoros))),
+      estimated_pomodoros: Math.max(1, Math.min(99, Math.round(estimatedPomodoros))),
       completed_pomodoros: 0,
       status: 'pending',
       created_at: new Date().toISOString(),
@@ -1745,54 +1761,81 @@ export const metricsService = {
     const [sessions, tasks] = await Promise.all([this.getSessions(), this.getTasks()]);
     const summary = computeAnalyticsSummary(sessions, tasks);
 
-    let serverErrorMessage: string | null = null;
+    if (!isOnline()) {
+      return buildLocalAIInsights(summary);
+    }
+
+    const configuredBase = (
+      import.meta.env.VITE_API_BASE_URL as string | undefined
+    )
+      ?.trim()
+      .replace(/\/+$/, '');
+    const isDesktopProtocol =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'app:' || window.location.protocol === 'file:');
+
+    if (isDesktopProtocol && !configuredBase) {
+      throw new Error(
+        'Le Coach IA Gemini nécessite VITE_API_BASE_URL pour fonctionner depuis l’application Windows.'
+      );
+    }
+
+    const endpoint = configuredBase
+      ? `${configuredBase}/api/ai-insights`
+      : '/api/ai-insights';
 
     try {
-      const response = await fetch('/api/ai-insights', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(summary),
       });
 
-      if (response.ok) {
-        const data = (await response.json()) as Partial<AIInsights> & {
-          fallback?: boolean;
-        };
-        if (
-          !data.fallback &&
-          data.regularityBody &&
-          data.tasksBody &&
-          data.recommendationBody
-        ) {
-          return {
-            regularityTitle: data.regularityTitle || 'Régularité & Rythme',
-            regularityBody: data.regularityBody,
-            tasksTitle: data.tasksTitle || 'Tâches & Estimation',
-            tasksBody: data.tasksBody,
-            recommendationTitle:
-              data.recommendationTitle || 'Recommandation actionnable',
-            recommendationBody: data.recommendationBody,
-            source: 'gemini',
-            generatedAt: new Date().toISOString(),
-          };
-        }
-      } else {
-        const errPayload = (await response.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        if (errPayload.error) {
-          serverErrorMessage = errPayload.error;
-        }
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().includes('application/json')) {
+        throw new Error(
+          'Le service Gemini (/api/ai-insights) n’a pas répondu en JSON. Vérifiez le déploiement de la fonction API.'
+        );
       }
-    } catch {
-      // Fallback transparently to local intelligent analysis engine when server is unavailable
-    }
 
-    if (serverErrorMessage) {
-      throw new Error(serverErrorMessage);
-    }
+      const payload = (await response.json()) as Partial<AIInsights> & {
+        error?: string;
+      };
 
-    return buildLocalAIInsights(summary);
+      if (!response.ok) {
+        throw new Error(
+          payload.error ||
+            `Erreur du service Gemini (${response.status}).`
+        );
+      }
+
+      if (
+        !payload.regularityBody ||
+        !payload.tasksBody ||
+        !payload.recommendationBody
+      ) {
+        throw new Error('Réponse incomplète du service Gemini.');
+      }
+
+      return {
+        regularityTitle: payload.regularityTitle || 'Régularité & Rythme',
+        regularityBody: payload.regularityBody,
+        tasksTitle: payload.tasksTitle || 'Tâches & Estimation',
+        tasksBody: payload.tasksBody,
+        recommendationTitle:
+          payload.recommendationTitle || 'Recommandation actionnable',
+        recommendationBody: payload.recommendationBody,
+        source: 'gemini',
+        generatedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      if (!isOnline() || isLikelyNetworkError(err)) {
+        return buildLocalAIInsights(summary);
+      }
+      throw err instanceof Error
+        ? err
+        : new Error('Impossible de contacter le Coach IA Gemini.');
+    }
   },
 
   async getStatsOverview(period: StatsPeriod): Promise<StatsOverview> {

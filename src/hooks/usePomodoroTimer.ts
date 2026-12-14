@@ -252,6 +252,8 @@ export function usePomodoroTimer(
     }) => {
       if (completingRef.current) return;
       completingRef.current = true;
+      const resolvedEndTimestamp =
+        override?.endTimestamp ?? endTimeRef.current ?? Date.now();
       setIsRunning(false);
       endTimeRef.current = null;
 
@@ -261,9 +263,7 @@ export function usePomodoroTimer(
         targetMode === 'focus'
           ? override?.activeTaskId ?? activeTaskIdRef.current
           : null;
-      const completedAtIso = override?.endTimestamp
-        ? new Date(override.endTimestamp).toISOString()
-        : new Date().toISOString();
+      const completedAtIso = new Date(resolvedEndTimestamp).toISOString();
 
       if (settingsRef.current.sound_enabled) {
         playNotificationChime();
@@ -273,7 +273,14 @@ export function usePomodoroTimer(
       if (targetMode === 'focus') {
         void notificationService.notifyPomodoroCompleted(
           plannedMinutes,
-          activeTaskTitleRef.current
+          activeTaskTitleRef.current,
+          resolvedEndTimestamp
+        );
+      } else {
+        void notificationService.notifyBreakCompleted(
+          targetMode,
+          plannedMinutes,
+          resolvedEndTimestamp
         );
       }
 
@@ -319,8 +326,48 @@ export function usePomodoroTimer(
       }
     };
 
+    if (endTimeRef.current !== null && endTimeRef.current > Date.now()) {
+      void notificationService.scheduleSessionCompletionNotification(
+        mode,
+        endTimeRef.current,
+        getPlannedMinutes(mode),
+        mode === 'focus' ? activeTaskTitleRef.current : null
+      );
+    }
+
     tick();
     const intervalId = window.setInterval(tick, 250);
+
+    // Dedicated Web Worker keeps timing accurate even when the browser tab is backgrounded
+    let worker: Worker | null = null;
+    let workerUrl: string | null = null;
+    if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined') {
+      try {
+        const workerScript = `
+          let intervalId = null;
+          let deadlineId = null;
+          self.onmessage = function(e) {
+            if (intervalId !== null) { clearInterval(intervalId); intervalId = null; }
+            if (deadlineId !== null) { clearTimeout(deadlineId); deadlineId = null; }
+            if (e.data && e.data.type === 'START' && typeof e.data.endTimestamp === 'number') {
+              const delay = Math.max(0, e.data.endTimestamp - Date.now());
+              intervalId = setInterval(() => self.postMessage({ type: 'TICK' }), 1000);
+              deadlineId = setTimeout(() => self.postMessage({ type: 'TICK' }), delay + 20);
+            }
+          };
+        `;
+        const blob = new Blob([workerScript], { type: 'application/javascript' });
+        workerUrl = URL.createObjectURL(blob);
+        worker = new Worker(workerUrl);
+        worker.onmessage = () => tick();
+        if (endTimeRef.current !== null) {
+          worker.postMessage({ type: 'START', endTimestamp: endTimeRef.current });
+        }
+      } catch {
+        worker = null;
+      }
+    }
+
     const handleVisibility = () => {
       if (!document.hidden) {
         tick();
@@ -329,16 +376,27 @@ export function usePomodoroTimer(
     const handleWindowFocus = () => {
       tick();
     };
+    const handleWake = () => {
+      tick();
+    };
 
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('focusflow:wake', handleWake);
 
     return () => {
       window.clearInterval(intervalId);
+      if (worker) {
+        worker.terminate();
+      }
+      if (workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+      }
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('focusflow:wake', handleWake);
     };
-  }, [isRunning, completeNaturally]);
+  }, [isRunning, mode, getPlannedMinutes, completeNaturally]);
 
   useEffect(() => {
     if (isRunning) {
@@ -360,6 +418,7 @@ export function usePomodoroTimer(
       setRemainingSeconds(left);
       endTimeRef.current = null;
       setIsRunning(false);
+      void notificationService.cancelScheduledSessionNotification();
       writePersistedTimerState({
         mode,
         isRunning: false,
@@ -374,6 +433,8 @@ export function usePomodoroTimer(
         remainingSeconds > 0 ? remainingSeconds : getPlannedMinutes(mode) * 60;
       const nextEndTimestamp = Date.now() + baseSeconds * 1000;
       const isFreshStart = !hasStarted;
+      const plannedMinutes = getPlannedMinutes(mode);
+      const taskLabel = activeTaskTitleRef.current;
 
       endTimeRef.current = nextEndTimestamp;
       completingRef.current = false;
@@ -390,16 +451,20 @@ export function usePomodoroTimer(
         completedFocusInCycle,
       });
 
-      if (isFreshStart && mode === 'focus') {
-        const plannedMinutes = getPlannedMinutes('focus');
-        const taskLabel = activeTaskTitleRef.current;
-        void (async () => {
-          if (notificationService.getPermission() === 'default') {
-            await notificationService.requestPermission();
-          }
+      void (async () => {
+        if (notificationService.getPermission() === 'default') {
+          await notificationService.requestPermission();
+        }
+        await notificationService.scheduleSessionCompletionNotification(
+          mode,
+          nextEndTimestamp,
+          plannedMinutes,
+          mode === 'focus' ? taskLabel : null
+        );
+        if (isFreshStart && mode === 'focus') {
           await notificationService.notifyPomodoroStarted(plannedMinutes, taskLabel);
-        })();
-      }
+        }
+      })();
     }
   }, [
     isRunning,
@@ -424,6 +489,7 @@ export function usePomodoroTimer(
     completingRef.current = false;
     setRemainingSeconds(plannedSeconds);
     setHasStarted(false);
+    void notificationService.cancelScheduledSessionNotification();
 
     writePersistedTimerState({
       mode,
@@ -467,6 +533,8 @@ export function usePomodoroTimer(
         : remainingSeconds;
     const elapsedSeconds = hasStarted ? Math.max(0, plannedSeconds - currentLeft) : 0;
 
+    void notificationService.cancelScheduledSessionNotification();
+
     if (settingsRef.current.sound_enabled) {
       playNotificationChime();
     }
@@ -500,6 +568,7 @@ export function usePomodoroTimer(
       completingRef.current = false;
       setMode(nextMode);
       setRemainingSeconds(nextSeconds);
+      void notificationService.cancelScheduledSessionNotification();
 
       writePersistedTimerState({
         mode: nextMode,

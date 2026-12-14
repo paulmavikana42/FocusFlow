@@ -1319,7 +1319,7 @@ const DonutChart: React.FC<{
   const focusArc = (focusPercentage / 100) * circumference;
 
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 shrink-0">
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 shrink-0 overflow-visible">
       <circle
         cx={size / 2}
         cy={size / 2}
@@ -1335,10 +1335,20 @@ const DonutChart: React.FC<{
         r={radius}
         fill="none"
         stroke={palette.accentLight}
+        strokeOpacity="0.16"
+        strokeWidth={strokeWidth + 6}
+        strokeDasharray={`${focusArc} ${circumference}`}
+        strokeLinecap="butt"
+      />
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={radius}
+        fill="none"
+        stroke={palette.accentLight}
         strokeWidth={strokeWidth}
         strokeDasharray={`${focusArc} ${circumference}`}
         strokeLinecap="butt"
-        style={{ filter: `drop-shadow(0 0 8px ${palette.accentGlow})` }}
       />
     </svg>
   );
@@ -1499,7 +1509,9 @@ const SmoothHistoryChart: React.FC<{
         >
           <defs>
             <linearGradient id="history-area-grad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={palette.accentLight} stopOpacity="0.38" />
+              <stop offset="0%" stopColor={palette.accentLight} stopOpacity="0.32" />
+              <stop offset="35%" stopColor={palette.accentLight} stopOpacity="0.16" />
+              <stop offset="70%" stopColor={palette.accentLight} stopOpacity="0.05" />
               <stop offset="100%" stopColor={palette.accentLight} stopOpacity="0.0" />
             </linearGradient>
           </defs>
@@ -1546,15 +1558,25 @@ const SmoothHistoryChart: React.FC<{
           {areaPath && <path d={areaPath} fill="url(#history-area-grad)" />}
 
           {linePath && (
-            <path
-              d={linePath}
-              fill="none"
-              stroke={palette.accentLight}
-              strokeWidth={isCompact ? 2.5 : 2.5}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{ filter: `drop-shadow(0 0 8px ${palette.accentGlow})` }}
-            />
+            <>
+              <path
+                d={linePath}
+                fill="none"
+                stroke={palette.accentLight}
+                strokeOpacity="0.16"
+                strokeWidth={7}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={linePath}
+                fill="none"
+                stroke={palette.accentLight}
+                strokeWidth={2.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </>
           )}
 
           {/* Crosshair vertical line */}
@@ -1595,9 +1617,6 @@ const SmoothHistoryChart: React.FC<{
                   fill={isSelected ? '#FFFFFF' : palette.accentLight}
                   stroke={palette.accent}
                   strokeWidth={isSelected ? 2.5 : 0}
-                  style={{
-                    filter: `drop-shadow(0 0 6px ${palette.accentGlow})`,
-                  }}
                 />
               </g>
             );

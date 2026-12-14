@@ -52,6 +52,24 @@ export const THEME_PALETTES: Record<ThemeName, ThemePalette> = {
   },
 };
 
+export function hexToRgba(hex: string, alpha: number): string {
+  const cleaned = hex.replace('#', '').trim();
+  const full =
+    cleaned.length === 3
+      ? cleaned
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : cleaned;
+  if (full.length !== 6) {
+    return `rgba(124, 58, 237, ${alpha})`;
+  }
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export function applyThemeVariables(themeName: ThemeName, darkMode: boolean): void {
   const palette = THEME_PALETTES[themeName] ?? THEME_PALETTES.Violet;
   const root = document.documentElement;
