@@ -1,3 +1,10 @@
+/**
+ * @file src/components/Sidebar.tsx
+ * @description Composants de navigation principale adaptatifs :
+ * - `Sidebar` : barre latérale fixe (`88px`) affichée sur desktop (`>= md`).
+ * - `MobileHeaderAndDrawer` : en-tête collant + tiroir modal (fermable via `Escape` ou overlay)
+ *   sur mobile (`< md`).
+ */
 import React, { useEffect } from 'react';
 import { BarChart2, Home, Info, LogOut, Menu, Settings, X } from 'lucide-react';
 import { ThemeName } from '../services/metricsService';

@@ -1,5 +1,19 @@
+/**
+ * @file public/sw-notifications.js
+ * @description Script importé dans le Service Worker Workbox généré par `vite-plugin-pwa`
+ * (`workbox.importScripts: ['/sw-notifications.js']`).
+ *
+ * Permet de recevoir la notification de fin de Pomodoro ou de pause même lorsque l'onglet
+ * ou la PWA mobile est en arrière-plan :
+ * - Reçoit `SCHEDULE_TIMER_NOTIFICATION` depuis `notificationService.ts`.
+ * - Utilise l'API `TimestampTrigger` (Notification Triggers) si le navigateur la supporte,
+ *   sinon retombe sur un `setTimeout` dans le cycle de vie du Service Worker.
+ * - Reçoit `CANCEL_TIMER_NOTIFICATION` lors d'une pause, d'un reset ou d'un skip.
+ * - Au clic sur une notification, focalise une fenêtre existante ou ouvre `/`.
+ */
 const scheduledTimers = new Map();
 
+/** Annule le timer fallback du Service Worker pour un tag donné (ou tous). */
 function clearScheduledTimer(tag) {
   if (!tag) {
     for (const timerId of scheduledTimers.values()) {
@@ -15,6 +29,7 @@ function clearScheduledTimer(tag) {
   }
 }
 
+/** Ferme ou annule les notifications déjà affichées ou planifiées via `TimestampTrigger`. */
 async function cancelTriggeredNotification(tag) {
   try {
     const query = tag ? { tag, includeTriggered: true } : { includeTriggered: true };

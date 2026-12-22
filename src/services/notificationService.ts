@@ -1,3 +1,20 @@
+/**
+ * @file src/services/notificationService.ts
+ * @description Service unifié de notifications multi-plateformes (Electron Desktop,
+ * PWA / Service Worker, et fallback Web Notification API).
+ *
+ * Stratégie d'acheminement par priorité :
+ * 1. **Electron (`window.focusflowDesktop`)** : notifications natives Windows gérées
+ *    et planifiées dans `electron/main.cjs` via IPC.
+ * 2. **Service Worker (`public/sw-notifications.js`)** : planification en arrière-plan
+ *    via `SCHEDULE_TIMER_NOTIFICATION` (`TimestampTrigger` ou fallback `setTimeout`).
+ * 3. **Web Notification API standard** : fallback direct si aucun SW actif n'est disponible.
+ *
+ * Déduplication :
+ * Chaque fin de session possède un tag unique `focusflow-complete-${endTimestamp}` mémorisé
+ * en mémoire (`firedTagSet`) et dans `localStorage` (`focusflow_fired_notif_tags_v1`, 30 derniers tags)
+ * afin d'éviter qu'un même Pomodoro ou pause déclenche deux alertes (ex: SW + onglet réveillé).
+ */
 import type { SessionType } from './metricsService';
 
 export type NotificationPermissionState = NotificationPermission | 'unsupported';
@@ -186,6 +203,10 @@ export const notificationService = {
     }
   },
 
+  /**
+   * Planifie à l'avance la notification de fin de session (Focus, Pause courte ou Pause longue)
+   * à l'horodatage exact `endTimestamp` pour qu'elle arrive même si l'utilisateur quitte l'application.
+   */
   async scheduleSessionCompletionNotification(
     mode: SessionType,
     endTimestamp: number,
@@ -232,6 +253,7 @@ export const notificationService = {
     }
   },
 
+  /** Annule la notification de fin de session planifiée (pause, reset, skip ou changement de mode). */
   async cancelScheduledSessionNotification(tag?: string): Promise<void> {
     const desktop = getDesktopBridge();
     if (desktop) {

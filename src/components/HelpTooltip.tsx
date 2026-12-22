@@ -1,3 +1,10 @@
+/**
+ * @file src/components/HelpTooltip.tsx
+ * @description Infobulle contextuelle (`?`) rendue via `createPortal` dans `document.body`
+ * pour éviter tout découpage (`overflow: hidden`) dans les cartes parentes.
+ * Supporte le survol souris, l'épinglage au clic/touch, la fermeture via `Escape`/clic extérieur
+ * et le repositionnement automatique dans les bornes du viewport.
+ */
 import React, {
   useCallback,
   useEffect,

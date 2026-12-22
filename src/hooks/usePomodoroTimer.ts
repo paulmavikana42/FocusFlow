@@ -1,3 +1,22 @@
+/**
+ * @file src/hooks/usePomodoroTimer.ts
+ * @description Machine à états du minuteur Pomodoro indexée sur l'horloge système (`Date.now()`).
+ *
+ * Garanties de fiabilité :
+ * - **Zéro dérive temporelle** : ne décrémente jamais un compteur local ; calcule toujours
+ *   `Math.ceil((endTimestamp - Date.now()) / 1000)`.
+ * - **Persistance continue** (`focusflow_timer_state_v1`) : survit au rafraîchissement,
+ *   au changement d'onglet, à la fermeture de l'app ou à la mise en veille OS. Si l'échéance
+ *   est dépassée pendant la veille/fermeture, la complétion est différée dans
+ *   `pendingExpiredCompletionRef` jusqu'à ce que `canProcessCompletion` passe à `true`.
+ * - **Double horloge en arrière-plan** : combine un `setInterval(250ms)` côté UI et un
+ *   Web Worker inline (Blob) moins bridé par le throttling des onglets en arrière-plan.
+ * - **Réveil instantané** : écoute `visibilitychange`, `focus` et `focusflow:wake` (Electron).
+ * - **Notifications synchronisées** : programme la notification de fin (Focus ou Pause) dès le
+ *   lancement via `notificationService.scheduleSessionCompletionNotification()` et l'annule
+ *   en cas de pause, reset, skip ou changement de mode.
+ * - **Cycle automatique 4:1** : déclenche une pause longue toutes les 4 sessions Focus complétées.
+ */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   metricsService,
@@ -69,6 +88,10 @@ function writePersistedTimerState(state: PersistedTimerState): void {
   }
 }
 
+/**
+ * Retourne l'ID de tâche lié au minuteur persisté uniquement si une session est en cours
+ * ou en pause (évite de ré-imposer une vieille tâche quand le minuteur est au repos).
+ */
 export function getPersistedActiveTaskId(): string | null {
   const persisted = readPersistedTimerState();
   if (!persisted || (!persisted.isRunning && !persisted.hasStarted)) {
@@ -77,6 +100,10 @@ export function getPersistedActiveTaskId(): string | null {
   return persisted.activeTaskId;
 }
 
+/**
+ * Hook principal pilotant le minuteur Pomodoro, la persistance locale, les notifications
+ * planifiées et l'enregistrement des sessions dans `metricsService`.
+ */
 export function usePomodoroTimer(
   settings: UserSettings,
   activeTaskId: string | null,

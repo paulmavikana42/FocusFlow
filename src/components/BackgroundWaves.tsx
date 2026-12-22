@@ -1,3 +1,9 @@
+/**
+ * @file src/components/BackgroundWaves.tsx
+ * @description Arrière-plan décoratif SVG + halos radiaux multi-paliers dynamiquement
+ * teintés par `THEME_PALETTES`. Utilise `hexToRgba()` sans `filter: blur()` pour garantir
+ * un rendu lisse sans artefacts de banding ni coût GPU excessif.
+ */
 import React from 'react';
 import { ThemeName } from '../services/metricsService';
 import { hexToRgba, THEME_PALETTES } from '../utils/themes';

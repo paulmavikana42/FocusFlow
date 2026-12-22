@@ -1,234 +1,437 @@
 # FocusFlow
 
-**FocusFlow** est une application web personnelle de gestion du temps et de concentration basée sur la méthode Pomodoro. Conçue avec une esthétique sombre minimaliste (violet électrique sur fond profond `#09070F`), elle combine un minuteur fiable piloté par horodatage, un suivi léger des tâches, des graphiques interactifs adaptatifs (desktop et mobile) et un module d'analyse comportementale assisté par IA.
+**FocusFlow** est une application de concentration et de suivi **Pomodoro** conçue pour fonctionner de manière fluide sur **Web**, **PWA mobile** et **Desktop Windows (Electron `.exe`)**.
+
+Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestion de tâches orientée estimation (`1` à `99` blocs), des statistiques interactives adaptatives, une architecture **offline-first** synchronisée avec **Supabase** et un **Coach IA hybride** propulsé par **Gemini (`gemini-4-hydrogen`)** en ligne avec relais analytique local hors-ligne.
+
+---
+
+## Sommaire
+
+- [Stack technique](#stack-technique)
+- [Arborescence du projet](#arborescence-du-projet)
+- [Architecture globale](#architecture-globale)
+- [Modèle de données & stockage](#modèle-de-données--stockage)
+- [Sous-systèmes critiques en détail](#sous-systèmes-critiques-en-détail)
+  - [1. Minuteur Pomodoro zéro-dérive](#1-minuteur-pomodoro-zéro-dérive)
+  - [2. Authentification hybride & résilience réseau](#2-authentification-hybride--résilience-réseau)
+  - [3. Stratégie Offline-First & Sync Queue](#3-stratégie-offline-first--sync-queue)
+  - [4. Notifications multi-plateformes](#4-notifications-multi-plateformes)
+  - [5. Coach IA hybride (Gemini + moteur local)](#5-coach-ia-hybride-gemini--moteur-local)
+  - [6. Thèmes dynamiques, typographie & graphiques](#6-thèmes-dynamiques-typographie--graphiques)
+- [PWA & Service Worker](#pwa--service-worker)
+- [Application Desktop Windows (Electron)](#application-desktop-windows-electron)
+- [Variables d'environnement](#variables-denvironnement)
+- [Installation, scripts & déploiement](#installation-scripts--déploiement)
+- [Guide de contribution & pièges connus (Humains & IA)](#guide-de-contribution--pièges-connus-humains--ia)
 
 ---
 
 ## Stack technique
 
-- **Frontend** : React 19, TypeScript, Tailwind CSS v4, Lucide Icons
-- **Backend léger (Proxy IA & SSR/SPA)** : Express (`server.ts`) avec middleware Vite en développement
-- **IA générative** : SDK officiel `@google/genai` (modèle `gemini-4-hydrogen`)
-- **Persistance** : `localStorage` (mode démo autonome) avec architecture prête pour **Supabase** (PostgreSQL + RLS)
-- **Déploiement** : Vercel / Node.js
+| Couche | Technologies | Rôle |
+| :--- | :--- | :--- |
+| **Frontend** | React `19`, TypeScript `7`, Vite `8`, Tailwind CSS `4`, `lucide-react` | Interface SPA réactive, mobile-first et thémable |
+| **Typographie** | `Plus Jakarta Sans` (`font-variant-numeric: tabular-nums`) | Police unique sur tout le projet avec alignement tabulaire des compteurs |
+| **Backend local / Node** | Express `4`, `tsx`, `dotenv` (`server.ts`) | Proxy API `/api/ai-insights`, middleware Vite en dev, serveur statique SPA en prod |
+| **Serverless (Vercel)** | Fonction autonome `api/ai-insights.ts` | Endpoint `POST /api/ai-insights` en production sur Vercel |
+| **IA générative** | `@google/genai` (`gemini-4-hydrogen`, `ThinkingLevel.LOW`) | Coaching structuré en JSON strict en 3 axes |
+| **Cloud & Auth** | `@supabase/supabase-js` `2` (PostgreSQL + RLS + Realtime) | Authentification e-mail/mot de passe et synchro multi-appareils (optionnel : fallback local) |
+| **PWA** | `vite-plugin-pwa` `2` + Workbox + `public/sw-notifications.js` | Cache hors-ligne, installabilité et notifications en arrière-plan |
+| **Desktop** | Electron `45` + `electron-builder` `26` | Empaquetage Windows `.exe` (NSIS + portable), protocole `app://`, IPC notifications natives |
 
 ---
 
-## Fonctionnalités principales
-
-- **Minuteur Pomodoro fiable (`Focus`)** :
-  - Modes `Pomodoro`, `Short Break` et `Long Break` avec calcul du temps restant par différence d'horodatage (`Date.now()`) résistant à la mise en veille des onglets.
-  - Raccourcis clavier (`Espace` pour démarrer/mettre en pause, `R` pour réinitialiser) et signal sonore synthétisé via Web Audio API.
-  - **Tâches de la session** : création rapide avec estimation (`1 🍅` à `4 🍅`), sélection de la tâche active affichée au centre de l'anneau, incrémentation automatique des Pomodoros réalisés et clôture (*Compléter* ✓ / *Abandonner* ✕).
-- **Statistiques & Historique (`Stats`)** :
-  - **Mes statistiques** (`Jour`, `Semaine`, `Mois`, `Année`) : KPI clés avec infobulles d'aide contextuelles (`?`), graphique en barres interactif avec inspection tactile type trading sur mobile, anneau de répartition Focus/Pause et barre d'objectif quotidien.
-  - **Historique** (`7 jours`, `30 jours`, `12 mois`, `Tout`) : comparaison réelle entre période active et période précédente équivalente, courbe lissée interactive, classement des meilleurs jours, **Historique des tâches** filtrable (`Toutes`, `Complétées`, `Abandonnées`), bannière dynamique et **Analyse & Coach IA**.
-- **Personnalisation (`Settings` & `About`)** :
-  - Durées configurables, objectif quotidien, thèmes (`Violet`, `Nuit Émeraude`, `Bleu Abysse`), mode sombre/clair et gestion locale de session.
-
----
-
-## Architecture & Séparation des responsabilités
-
-L'application repose sur une séparation stricte entre l'interface utilisateur et la couche d'accès aux données via **`src/services/metricsService.ts`**.
-
-### Rôle central de `src/services/metricsService.ts`
-
-Aucun composant React ne lit ou n'écrit directement les données brutes :
-
-1. **Contrats TypeScript stricts** : `UserSettings`, `PomodoroSession` (incluant `task_id`), `Task` (`pending | completed | abandoned`), `StatsOverview`, `HistoryOverview` et `AIInsights`.
-   
-2. **Architecture prête pour Supabase + RLS** :
-   - Toutes les méthodes publiques (`getSettings`, `updateSettings`, `getSessions`, `recordSession`, `getTasks`, `createTask`, `updateTaskStatus`, `incrementTaskPomodoro`, `getTaskHistory`, `generateAIInsights`) sont asynchrones.
-   - Le remplacement du stockage local par des appels au client Supabase (tables `user_settings`, `pomodoro_sessions`, `tasks` protégées par des politiques **Row Level Security (RLS)** basées sur `auth.uid() = user_id`) s'effectue dans un seul fichier sans modifier aucun composant UI.
-
----
-
-## Focus : Architecture et fonctionnement détaillé du Coach IA
-
-Le module **Analyse & Coach IA** (accessible dans `Stats > Historique`) n'est pas un simple chatbot générique : c'est un **pipeline analytique hybride** en 4 couches conçu pour allier **précision mathématique**, **sobriété en jetons**, **confidentialité des données** et **résilience hors-ligne**.
-
-### Vue d'ensemble du pipeline
+## Arborescence du projet
 
 ```text
-┌───────────────────────────────────────────────────────────────────────────┐
-│ 1. COLLECTE COMPORTEMENTALE (Focus + Minuteur)                            │
-│    Task (intention en 🍅) + PomodoroSession (exécution) + Statut final    │
-└───────────────────────────────────┬───────────────────────────────────────┘
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│ 2. PRÉ-TRAITEMENT DÉTERMINISTE LOCAL (src/services/metricsService.ts)     │
-│    computeAnalyticsSummary() ──► 15 indicateurs chiffrés anonymisés       │
-└───────────────────────────────────┬───────────────────────────────────────┘
-                                    │ Clic sur « Analyser mes habitudes »
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│ 3. PROXY SERVEUR & CONTRAT GEMINI (server.ts ──► POST /api/ai-insights)   │
-│    • Clé GEMINI_API_KEY absente ──► { fallback: true }                    │
-│    • Clé présente ──► gemini-4-hydrogen + responseSchema JSON strict      │
-│    • Erreur API amont ──► HTTP 502 { error } propagé à l'interface        │
-└───────────────────────────────────┬───────────────────────────────────────┘
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│ 4. RESTITUTION EN 3 AXES OU FALLBACK LOCAL (Stats > Historique)           │
-│    Régularité & Rythme • Tâches & Estimation • Recommandation actionnable │
-└───────────────────────────────────────────────────────────────────────────┘
+.
+├── api/
+│   └── ai-insights.ts              # Fonction Serverless Vercel autonome (POST /api/ai-insights)
+├── electron/
+│   ├── assets/                     # Icônes desktop (icon.png, icon.ico)
+│   ├── main.cjs                    # Processus principal Electron (app://, IPC notifs, powerMonitor)
+│   └── preload.cjs                 # Pont contextBridge sécurisé (window.focusflowDesktop)
+├── public/
+│   ├── sw-notifications.js         # Script importé dans le Service Worker (planification notifs)
+│   ├── icon.svg                    # Favicon vectoriel
+│   ├── apple-touch-icon.png        # Icône iOS
+│   ├── pwa-192x192.png             # Icône PWA standard 192px
+│   ├── pwa-512x512.png             # Icône PWA standard 512px
+│   └── pwa-maskable-512x512.png    # Icône PWA maskable 512px
+├── server/
+│   └── aiInsights.ts               # Handler Gemini partagé utilisé par Express (server.ts)
+├── src/
+│   ├── components/
+│   │   ├── AboutView.tsx           # Page À propos (hero, cycle interactif synced, piliers, raccourcis)
+│   │   ├── BackgroundWaves.tsx     # Arrière-plan SVG + halos radiaux multi-paliers sans blur()
+│   │   ├── FocusView.tsx           # Minuteur circulaire SVG, mode dropdown et tâches de session
+│   │   ├── HelpTooltip.tsx         # Infobulle (?) via createPortal (hover + pin tactile + Escape)
+│   │   ├── HourglassLogo.tsx       # Logo sablier vectoriel adapté au thème actif
+│   │   ├── LoginScreen.tsx         # Connexion, inscription et réinitialisation de mot de passe
+│   │   ├── OfflineIndicator.tsx    # Bandeau discret affiché uniquement hors-ligne
+│   │   ├── PWAInstallButton.tsx    # Bouton d'install Chromium ou modale guide Safari iOS
+│   │   ├── SettingsView.tsx        # Éditeur brouillon des durées, thèmes, son, notifs et PWA
+│   │   ├── Sidebar.tsx             # Rail latéral desktop (88px) + header/tiroir mobile
+│   │   └── StatsView.tsx           # Vues Mes statistiques & Historique, graphiques scrubbables, Coach IA
+│   ├── hooks/
+│   │   ├── useOnlineStatus.ts      # Écoute réactive de navigator.onLine
+│   │   ├── usePomodoroTimer.ts     # Machine à états minuteur (Date.now, Blob Worker, persistance)
+│   │   └── usePWAInstall.ts        # Détection Electron / standalone / iOS / beforeinstallprompt
+│   ├── lib/
+│   │   └── supabase.ts             # Client Supabase avec wrapper fetchWithTimeout (5 s)
+│   ├── services/
+│   │   ├── authService.ts          # Auth Supabase + cache local résilient + refresh JWT dédupliqué
+│   │   ├── metricsService.ts       # Cœur données : localStorage, sync queue, stats, Coach IA
+│   │   └── notificationService.ts  # Orchestrateur notifs (Electron > Service Worker > Web API)
+│   ├── utils/
+│   │   ├── sound.ts                # Carillon Web Audio API (2 notes sinusoïdales, zéro asset)
+│   │   └── themes.ts               # Palettes d'accent, hexToRgba() et variables CSS --ff-*
+│   ├── App.tsx                     # Coquille racine : bootstrap cache, sync BG, timer global, shortcuts
+│   ├── index.css                   # Import Tailwind v4, tokens :root, Plus Jakarta Sans & scrollbar
+│   └── main.tsx                    # Montage React + registerSW() restreint à http(s):
+├── .env.example                    # Gabarit des variables d'environnement (sans secrets)
+├── .npmrc                          # legacy-peer-deps=true (requis pour la résolution de deps)
+├── electron-builder.json           # Config build Windows NSIS + portable -> dist-electron/
+├── index.html                      # Métadonnées PWA/OG, langue fr, font Plus Jakarta Sans
+├── metadata.json                   # Métadonnées AI Studio
+├── package.json                    # Scripts npm et dépendances ("type": "module")
+├── server.ts                       # Serveur Express + Vite dev middleware + static prod dist/
+├── tsconfig.json                   # Config TypeScript (noEmit, bundler, ES2022)
+└── vite.config.ts                  # Config Vite 8 + Tailwind v4 + VitePWA + Workbox NetworkOnly /api
 ```
 
 ---
 
-### 1. Collecte des signaux comportementaux
+## Architecture globale
 
-Chaque cycle de travail relie trois signaux complémentaires afin de mesurer l'écart entre **ce que vous prévoyez** et **ce que vous réalisez réellement** :
+Toute l'application respecte une séparation stricte des responsabilités : **aucun composant React ne lit ou n'écrit directement dans `localStorage` ou Supabase**. Toutes les interactions passent par `src/services/` et `src/hooks/`.
 
-1. **L'intention (`Task`)** : lors de l'ajout d'une tâche dans `Focus`, vous définissez une estimation (`estimated_pomodoros` de `1` à `4 🍅` dans l'interface).
-2. **L'exécution réelle (`PomodoroSession`)** : lorsque la tâche est sélectionnée comme active (`activeTaskId`), chaque bloc Focus lancé enregistre son `task_id` et son issue :
-   - `completed` : la session est allée à son terme et incrémente automatiquement `completed_pomodoros` sur la tâche liée (même si vous naviguez vers `Stats` ou `Settings` pendant le décompte).
-   - `skipped` ou `reset` : le temps réellement écoulé (`actual_seconds`) est tout de même conservé afin de repérer les interruptions et les abandons en cours de bloc.
-3. **L'issue de la tâche (`TaskStatus`)** : la tâche est clôturée en `completed` (*Compléter* ✓) ou `abandoned` (*Abandonner* ✕) avec horodatage `completed_at`.
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│                              UI (src/components/)                          │
+│   FocusView · StatsView · SettingsView · AboutView · Sidebar · LoginScreen │
+└─────────────────────────────────────┬──────────────────────────────────────┘
+                                      │ props / callbacks
+                                      ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                           Orchestrateur (src/App.tsx)                      │
+│  • Bootstrap synchrone depuis le cache local (zéro flash)                  │
+│  • Minuteur global (usePomodoroTimer) actif sur tous les onglets           │
+│  • Sync arrière-plan multi-déclencheurs (online, wake, focus, Realtime)    │
+│  • Raccourcis clavier globaux (Espace, R)                                  │
+└───────────┬─────────────────────────┬──────────────────────────┬───────────┘
+            ▼                         ▼                          ▼
+┌─────────────────────┐  ┌─────────────────────────┐  ┌──────────────────────┐
+│  authService.ts     │  │   metricsService.ts     │  │ notificationService  │
+│  • Supabase Auth    │  │ • Cache localStorage    │  │ • Electron IPC       │
+│  • Cache résilient  │  │ • Sync Queue FIFO       │  │ • SW TimestampTrigger│
+│  • Refresh JWT      │  │ • Stats & Historique    │  │ • Web Notification   │
+└──────────┬──────────┘  │ • Pipeline Coach IA     │  └──────────┬───────────┘
+           │             └──────┬────────────┬─────┘             │
+           ▼                    ▼            ▼                   ▼
+┌─────────────────────┐  ┌────────────┐  ┌────────────────┐  ┌───────────────┐
+│   Supabase Cloud    │  │ localStorage│ │ POST /api/     │  │ OS / Browser  │
+│   • user_settings   │  │ (5 clés v1) │ │ ai-insights    │  │ Notifications │
+│   • tasks           │  └────────────┘  │  ├─ Express    │  │ + Web Audio   │
+│   • sessions        │                  │  └─ Vercel Fn  │  └───────────────┘
+│   • Realtime (RLS)  │                  └───────┬────────┘
+└─────────────────────┘                          ▼
+                                         ┌────────────────┐
+                                         │ Google Gemini  │
+                                         │ gemini-4-      │
+                                         │ hydrogen (LOW) │
+                                         └────────────────┘
+```
 
 ---
 
-### 2. Calcul déterministe local (`computeAnalyticsSummary`)
+## Modèle de données & stockage
 
-Plutôt que d'envoyer des centaines d'enregistrements bruts à un LLM (coûteux, lent et sujet aux erreurs d'arithmétique), `metricsService.ts` exécute un **pré-traitement 100 % déterministe côté client** qui extrait exactement **15 métriques agrégées** (`AnalyticsSummaryPayload`) :
+### Clés `localStorage`
 
-| Champ du résumé | Calcul et signification |
-| :--- | :--- |
-| `totalFocusSessions` | Nombre total de sessions de type `focus` enregistrées |
-| `completedFocusSessions` | Nombre de sessions `focus` terminées avec le statut `completed` |
-| `skippedOrResetSessions` | Nombre de sessions `focus` interrompues (`skipped` ou `reset`) |
-| `successRatePercent` | Ratio `completedFocusSessions / totalFocusSessions` arrondi en `%` |
-| `totalFocusHours` | Temps total concentré converti en heures (`1` décimale) |
-| `currentStreakDays` | Nombre de jours consécutifs (incluant aujourd'hui ou hier) avec au moins `1` session `focus` complétée |
-| `activeDaysLast14` | Nombre de jours distincts avec au moins `1` session réussie sur les `14` derniers jours |
-| `peakHourWindow` | Fenêtre de `2h` cumulant le plus de minutes réussies (ex. `10h–12h`, `14h–16h`) |
-| `completedTasksCount` | Nombre total de tâches au statut `completed` |
-| `abandonedTasksCount` | Nombre total de tâches au statut `abandoned` |
-| `pendingTasksCount` | Nombre de tâches encore `pending` |
-| `taskCompletionRatePercent` | Part des tâches `completed` sur l'ensemble des tâches clôturées (`completed + abandoned`) |
-| `estimatedVsCompletedRatio` | Ratio `Σ completed_pomodoros / Σ estimated_pomodoros` sur les tâches complétées (`> 1` = sous-estimation, `< 1` = marge positive) |
-| `avgEstimatedCompleted` | Estimation moyenne (en 🍅) des tâches menées à terme |
-| `avgEstimatedAbandoned` | Estimation moyenne (en 🍅) des tâches abandonnées |
+Toutes les clés sont versionnées avec le suffixe `_v1` :
+
+| Clé | Service propriétaire | Contenu |
+| :--- | :--- | :--- |
+| `focusflow_auth_session_v1` | `authService.ts` | `{ userId?, email, loggedInAt }` — conservé en cas de panne réseau, purgé au `logout` / `SIGNED_OUT` |
+| `focusflow_settings_v1` | `metricsService.ts` | `UserSettings` (durées, objectif quotidien, son, mode sombre, thème) |
+| `focusflow_sessions_v1` | `metricsService.ts` | `PomodoroSession[]` (sessions complétées, passées ou réinitialisées) |
+| `focusflow_tasks_v1` | `metricsService.ts` | `Task[]` (`pending`, `completed`, `abandoned`) |
+| `focusflow_sync_queue_v1` | `metricsService.ts` | File FIFO `SyncOperation[]` des mutations à pousser vers Supabase |
+| `focusflow_ai_insights_v1` | `metricsService.ts` | Dernier `AIInsights` généré (purgé au `logout` / `SIGNED_OUT`) |
+| `focusflow_timer_state_v1` | `usePomodoroTimer.ts` | État instantané du minuteur (`mode`, `isRunning`, `endTimestamp`, `pausedRemainingSeconds`, `activeTaskId`, `completedFocusInCycle`) |
+| `focusflow_fired_notif_tags_v1` | `notificationService.ts` | Tableau borné (30 derniers tags) empêchant les doublons de notifications |
+
+### Tables Supabase (protégées par RLS)
+
+Lorsque `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY` sont définis, les données sont synchronisées avec 3 tables PostgreSQL filtrées par `user_id` (politiques **Row Level Security** basées sur `auth.uid() = user_id`) :
+
+1. **`user_settings`** : `user_id`, `focus_minutes`, `short_break_minutes`, `long_break_minutes`, `daily_goal_sessions`, `sound_enabled`, `dark_mode`, `theme_name`, `updated_at`.
+2. **`tasks`** : `id` (UUID), `user_id`, `title`, `estimated_pomodoros`, `completed_pomodoros`, `status` (`pending | completed | abandoned`), `created_at`, `completed_at`.
+3. **`sessions`** : `id` (UUID), `user_id`, `task_id` (nullable), `session_type` (`focus | short_break | long_break`), `planned_minutes`, `actual_seconds`, `status` (`completed | skipped | reset`), `completed_at`.
+
+> Si les variables Supabase sont absentes, l'application bascule automatiquement en mode autonome `localStorage` sans aucune erreur.
+
+### Contrats TypeScript clés (`src/services/metricsService.ts`)
+
+- **`UserSettings`** : réglages par défaut dans `DEFAULT_SETTINGS` (`25 / 5 / 15 min`, objectif `6`, son `true`, sombre `true`, thème `'Violet'`).
+- **`Task`** : `estimated_pomodoros` est borné entre `1` et `99` blocs côté UI (`FocusView.tsx`) et côté service (`createTask`).
+- **`PomodoroSession`** : enregistre toujours `actual_seconds`, même sur `skipped` ou `reset`, afin de mesurer fidèlement les interruptions.
+- **`AIInsights`** : 3 axes (`regularityTitle/Body`, `tasksTitle/Body`, `recommendationTitle/Body`) + `source: 'gemini' | 'local'` + `generatedAt`.
+
+---
+
+## Sous-systèmes critiques en détail
+
+### 1. Minuteur Pomodoro zéro-dérive
+
+Implémenté dans `src/hooks/usePomodoroTimer.ts` et monté globalement dans `src/App.tsx` (il continue de tourner quand l'utilisateur navigue vers `Stats`, `Settings` ou `About`).
+
+- **Horodatage absolu (`Date.now()`)** : aucun compteur incrémental. Chaque tick calcule `Math.ceil((endTimestamp - Date.now()) / 1000)`.
+- **Double horloge en arrière-plan** : associe un `setInterval(250ms)` côté thread principal et un **Web Worker inline (`Blob`)** qui maintient des ticks réguliers et un `setTimeout` exact sur `endTimestamp` malgré le throttling des onglets en arrière-plan.
+- **Reprise après veille / fermeture** :
+  - L'état complet est persisté dans `focusflow_timer_state_v1`.
+  - Si `endTimestamp` est dépassé pendant que l'app était fermée ou l'ordinateur en veille, la complétion est stockée dans `pendingExpiredCompletionRef` et traitée dès que `canProcessCompletion` (`authSession && isReady`) est vrai.
+  - Les événements `visibilitychange`, `focus` et `focusflow:wake` (émis par Electron `powerMonitor`) forcent un recalage immédiat.
+- **Cycle automatique 4:1** : chaque session `focus` complétée incrémente `completedFocusInCycle`. Toutes les 4 sessions, la pause suivante devient `long_break` au lieu de `short_break`.
+- **Incrémentation de tâche** : si une tâche est liée (`activeTaskId`) lors d'un bloc `focus` terminé, `incrementTaskPomodoro(taskId)` est appelé automatiquement.
+- **Titre d'onglet dynamique** : affiche `MM:SS · Focus — FocusFlow` ou `MM:SS · Pause — FocusFlow` pendant le décompte.
+
+### 2. Authentification hybride & résilience réseau
+
+Implémenté dans `src/lib/supabase.ts` et `src/services/authService.ts` :
+
+- **Timeout strict de 5 s** : `fetchWithTimeout` dans `supabase.ts` empêche les requêtes Supabase de bloquer indéfiniment sur réseau mobile dégradé.
+- **Bootstrap instantané** : `App.tsx` lit `getCachedSession()` de façon synchrone au montage pour afficher l'interface sans écran de chargement si l'utilisateur était déjà connecté.
+- **Protection contre les déconnexions fantômes** : en cas d'erreur réseau lors de `getSession()` ou d'un refresh JWT, la session mise en cache est conservée. Seuls `authService.logout()` et un événement Supabase `SIGNED_OUT` explicite purgent la session et `focusflow_ai_insights_v1`.
+- **Refresh JWT dédupliqué** : `ensureFreshSession()` vérifie une marge de validité de `90 s` et mutualise les appels concurrents via `inFlightSessionRefresh`.
+
+### 3. Stratégie Offline-First & Sync Queue
+
+Implémentée dans `src/services/metricsService.ts` :
+
+1. **Écriture optimiste locale** : toute création/modification met immédiatement à jour `localStorage` et l'UI.
+2. **Mise en file intelligente (`enqueueSyncOperation`)** : si le navigateur est hors-ligne ou si Supabase renvoie une erreur retryable (erreur réseau, timeout, erreur JWT `401`/`PGRST301`/`PGRST302`, ou HTTP `408`/`429`/`5xx`), l'opération est ajoutée à `focusflow_sync_queue_v1`.
+   - **Déduplication** par `dedupeKey` (ex: plusieurs modifications rapides de réglages ne génèrent qu'un seul `upsert_settings`).
+   - **Fusion offline** : les appels `update_task_status` et `increment_task_pomodoro` sur une tâche créée hors-ligne sont directement fusionnés dans son opération `insert_task` en attente.
+3. **Rejeu fiable (`flushSyncQueue`)** :
+   - Protégé contre la concurrence par `inFlightFlush`.
+   - Tente un rafraîchissement JWT unique en cas d'expiration en cours de flush.
+   - Traite le code PostgreSQL `23505` (doublon) comme un succès idempotent sur les inserts.
+   - Préserve toute nouvelle opération ajoutée pendant le flush.
+   - Backoff exponentiel borné : `[2s, 5s, 10s, 20s, 30s]`.
+4. **Synchronisation automatique multi-déclencheurs** (`App.tsx` + `metricsService.ts`) :
+   - Événements `online`, `focus`, `visibilitychange`, `focusflow:wake` (réveil OS Electron), `focusflow:remote-synced`.
+   - Abonnement **Supabase Realtime** (`postgres_changes` sur `tasks`, `sessions`, `user_settings`, debouncé à `350 ms`).
+   - Polling léger toutes les `20 s` lorsque l'onglet est visible et en ligne, et au changement d'onglet.
+   - Comparaison par snapshot JSON pour éviter les re-renders inutiles.
+
+### 4. Notifications multi-plateformes
+
+Pour garantir que la fin d'un Pomodoro **et d'une pause** soit notifiée même lorsque l'utilisateur n'est pas dans l'application, `notificationService.ts` délègue l'alerte selon la plateforme :
+
+| Priorité | Canal | Planification en arrière-plan |
+| :--- | :--- | :--- |
+| **1** | **Electron Desktop** (`window.focusflowDesktop`) | IPC `focusflow:schedule-notification` → `setTimeout` natif dans `electron/main.cjs` (`Notification` Windows) |
+| **2** | **Service Worker PWA** (`public/sw-notifications.js`) | Message `SCHEDULE_TIMER_NOTIFICATION` → `TimestampTrigger` si supporté par le navigateur, sinon `setTimeout` dans le SW |
+| **3** | **Web Notification API** | Fallback direct `new Notification()` si aucun Service Worker actif |
+
+- **Annulation propre** : toute pause, réinitialisation, skip ou changement de mode appelle `cancelScheduledSessionNotification()`.
+- **Déduplication anti-doublon** : chaque fin de session porte un tag unique `focusflow-complete-${endTimestamp}`. Il est tracé en mémoire + `localStorage` (`30` tags) côté web et dans un `Set` (`50` tags) côté Electron.
+- **Événements notifiés** : démarrage de Pomodoro, fin de Pomodoro (avec titre de tâche active), fin de pause courte, fin de pause longue, tâche complétée, tâche abandonnée.
+
+### 5. Coach IA hybride (Gemini + moteur local)
+
+Accessible dans **`Stats > Historique`**, le Coach IA est un pipeline en 4 étapes :
+
+```text
+1. Collecte locale (metricsService.ts)
+   └─ Lit immédiatement le cache local (sessions + tâches) : zéro attente Supabase
+2. Pré-traitement déterministe (computeAnalyticsSummary)
+   └─ Produit 16 métriques numériques anonymes (Privacy-by-Design)
+3. Routage réseau
+   ├─ Hors-ligne (ou erreur réseau) ──► buildLocalAIInsights()  [source: 'local']
+   └─ En ligne ──► POST /api/ai-insights  (ou ${VITE_API_BASE_URL}/api/ai-insights sous Electron)
+                   └─ gemini-4-hydrogen + ThinkingLevel.LOW + responseSchema JSON strict
+4. Mise en cache & affichage
+   └─ Sauvegardé dans focusflow_ai_insights_v1 (purgé au logout)
+```
 
 #### Confidentialité par construction (Privacy-by-Design)
-Lorsque vous cliquez sur **« Analyser mes habitudes »**, seul ce condensé numérique anonyme transite vers le serveur. **Aucun titre de tâche, aucune adresse e-mail et aucun journal détaillé de sessions n'est transmis à l'API IA.**
-
-Exemple exact de payload envoyé à `POST /api/ai-insights` :
+**Aucun titre de tâche, aucune adresse e-mail et aucune session brute** n'est envoyé à Gemini. Seuls ces **16 indicateurs numériques agrégés** transitent :
 
 ```json
 {
-  "totalFocusSessions": 182,
-  "completedFocusSessions": 161,
-  "skippedOrResetSessions": 21,
+  "totalFocusSessions": 42,
+  "completedFocusSessions": 37,
+  "skippedOrResetSessions": 5,
   "successRatePercent": 88,
-  "totalFocusHours": 73.4,
-  "currentStreakDays": 12,
-  "activeDaysLast14": 14,
+  "totalFocusHours": 15.4,
+  "currentStreakDays": 6,
+  "activeDaysLast14": 10,
   "peakHourWindow": "10h–12h",
-  "completedTasksCount": 5,
-  "abandonedTasksCount": 3,
-  "pendingTasksCount": 2,
-  "taskCompletionRatePercent": 63,
-  "estimatedVsCompletedRatio": 1.1,
+  "completedTasksCount": 8,
+  "abandonedTasksCount": 2,
+  "pendingTasksCount": 3,
+  "taskCompletionRatePercent": 80,
+  "estimatedVsCompletedRatio": 1.12,
   "avgEstimatedCompleted": 2.0,
-  "avgEstimatedAbandoned": 3.7
+  "avgActualCompleted": 2.3,
+  "avgEstimatedAbandoned": 4.0
 }
 ```
 
----
+#### Pédagogie sur le ratio réel / estimé
+Tant côté **Gemini** (via le prompt et la description du `responseSchema`) que côté **moteur local** (`buildLocalAIInsights`), l'axe *Tâches & Estimation* compare concrètement la moyenne réalisée (`avgActualCompleted`) à la moyenne prévue (`avgEstimatedCompleted`) et le pourcentage correspondant (`estimatedVsCompletedRatio * 100`) :
+- `> 1.15` → temps réel légèrement supérieur à l'estimation ;
+- `< 0.85` → tâches terminées plus rapidement que prévu ;
+- entre `0.85` et `1.15` → estimations bien calibrées.
 
-### 3. Synthèse structurée à la demande via Gemini (`server.ts`)
+#### Optimisations de latence
+- `ThinkingLevel.LOW` sur `gemini-4-hydrogen` (réduit fortement le temps de réponse tout en conservant précision et qualité rédactionnelle).
+- Instance client `GoogleGenAI` mise en cache en singleton par clé API.
+- Lecture *local-first* dans `generateAIInsights()` (évite 2 appels Supabase bloquants avant l'appel IA).
+- Résultat mis en cache dans `focusflow_ai_insights_v1` pour affichage immédiat au retour sur l'onglet.
 
-L'appel à l'IA n'est jamais déclenché automatiquement en arrière-plan : il s'exécute uniquement à la demande sur la route serveur `POST /api/ai-insights` :
+#### Codes HTTP explicites de `/api/ai-insights`
+Aucune erreur de configuration ou de quota n'est masquée silencieusement par le fallback local lorsque l'utilisateur est en ligne :
+- `200` : JSON structuré valide (`regularityTitle/Body`, `tasksTitle/Body`, `recommendationTitle/Body`).
+- `400` : corps JSON invalide ou `totalFocusSessions` manquant.
+- `405` : méthode différente de `POST` / `OPTIONS` (Vercel).
+- `502` : réponse vide/incomplète ou erreur amont Gemini.
+- `503` : `GEMINI_API_KEY` absente (sur Vercel, la réponse liste aussi les noms de variables contenant `GEMINI` et `VERCEL_ENV` pour diagnostiquer rapidement un mauvais nom ou projet).
 
-1. **Sécurité de la clé** : la clé `GEMINI_API_KEY` est lue uniquement côté serveur dans `server.ts` (jamais exposée dans le bundle navigateur). Si la variable est absente ou encore définie sur le placeholder `MY_GEMINI_API_KEY`, le serveur répond immédiatement `{ "fallback": true }`.
-2. **Modèle et sortie JSON garantie** : lorsque la clé est active, le serveur interroge **`gemini-4-hydrogen`** via `@google/genai` avec une `systemInstruction` dédiée au coaching Pomodoro et un **`responseSchema` strict (`Type.OBJECT`)** imposant les 6 champs attendus en français :
-   - `regularityTitle` / `regularityBody` (**Régularité & Rythme**)
-   - `tasksTitle` / `tasksBody` (**Tâches & Estimation**)
-   - `recommendationTitle` / `recommendationBody` (**Recommandation actionnable**)
-3. **Gestion transparente des erreurs et de la source** :
-   - En cas de succès Gemini, la carte affiche le badge discret **« Propulsé par Gemini »** et l'heure de génération.
-   - Si l'API Gemini retourne une erreur réelle (quota atteint, clé invalide, etc.), le serveur renvoie un code HTTP `502` avec le message d'erreur explicite pour l'afficher proprement dans l'interface sans masquer la panne.
+> **Note d'architecture importante** : `server/aiInsights.ts` (utilisé par Express) et `api/ai-insights.ts` (fonction Serverless Vercel) contiennent intentionnellement la même logique Gemini. Ce doublon est volontaire car le projet utilise `"type": "module"`, ce qui pose problème à Vercel pour résoudre des imports TypeScript relatifs sans extension hors du dossier `api/`.
 
----
+### 6. Thèmes dynamiques, typographie & graphiques
 
-### 4. Moteur de fallback analytique local (`buildLocalAIInsights`)
-
-Si aucune clé Gemini n'est configurée (ou si l'application tourne en statique sans backend Express), `metricsService.ts` bascule de manière transparente sur **`buildLocalAIInsights()`** (identifié dans l'interface par la mention **« Moteur d’analyse local »**).
-
-Ce moteur reproduit les mêmes 3 axes grâce à un arbre de décision déterministe :
-
-- **Régularité & Rythme** : met en avant la série active dès `currentStreakDays >= 5`, ou le taux d'activité sur `14` jours (`activeDaysLast14/14`), accompagné du taux de réussite global et du créneau horaire pic (`peakHourWindow`).
-- **Tâches & Estimation** : diagnostique la calibration des estimations à partir de `estimatedVsCompletedRatio` :
-  - `> 1.15` : signale une légère sous-estimation de la durée réelle ;
-  - `< 0.85` : indique que les tâches sont bouclées plus vite que prévu ;
-  - entre `0.85` et `1.15` : confirme des estimations très précises.
-- **Recommandation actionnable (arbre priorisé)** :
-  1. **Surcharge détectée** (`abandonedTasksCount > 0` et `avgEstimatedAbandoned > avgEstimatedCompleted + 0.5`) → recommande de découper les gros chantiers en blocs de `1–2 🍅` et de les placer sur `peakHourWindow`.
-  2. **Interruptions fréquentes** (`successRatePercent < 80`) → conseille de sécuriser les blocs sur `peakHourWindow` et d'ajuster légèrement la durée Focus.
-  3. **Dynamique saine** (`successRatePercent >= 80`) → propose de capitaliser sur `peakHourWindow` pour traiter en priorité les tâches encore en attente (`pendingTasksCount`).
+- **3 thèmes d'accent** (`src/utils/themes.ts`) : `Violet` (`#7C3AED`), `Nuit Émeraude` (`#10B981`), `Bleu Abysse` (`#3B82F6`), chacun compatible **Mode sombre** (`#09070F`) et **Mode clair** (`#F6F4FF`).
+- **Tokens CSS dynamiques** : injectés sur `document.documentElement` sous forme de variables `--ff-*` (`--ff-bg`, `--ff-card`, `--ff-border`, `--ff-text`, `--ff-text-muted`, `--ff-accent`, etc.).
+- **Police unique** : `Plus Jakarta Sans` appliquée partout (`html, body, button, input, select, textarea`) avec `.font-mono-tabular` (`tabular-nums`) sur tous les minuteurs et KPI.
+- **Dégradés anti-artefacts** : aucun `filter: blur()` lourd ni `filter: drop-shadow()` SVG (qui provoquent du banding). Les halos de `BackgroundWaves.tsx` et `FocusView.tsx` utilisent des dégradés radiaux multi-paliers via `hexToRgba()` et des doubles tracés SVG translucides.
+- **Graphiques interactifs** (`StatsView.tsx`) : barres et courbe lissée Catmull-Rom/Bézier supportant le *scrubbing* continu à la souris et au doigt (`setPointerCapture`, `touch-none`), avec mesure dynamique du conteneur par `ResizeObserver`.
 
 ---
 
-## Installation locale
+## PWA & Service Worker
+
+Configuré dans `vite.config.ts` via `vite-plugin-pwa` :
+
+- **Stratégie de mise à jour** : `registerType: 'autoUpdate'`, manifest généré sous `/manifest.json` (`display: 'standalone'`).
+- **Assets précachés** : `**/*.{js,css,html,ico,png,svg,woff,woff2}`.
+- **Script personnalisé injecté** : `workbox.importScripts: ['/sw-notifications.js']`.
+- **Exclusion critique des routes API** :
+  - `navigateFallbackDenylist: [/^\/api\//]`
+  - Règle `runtimeCaching` en **`NetworkOnly`** sur `/^\/api\/.*/i`
+  *(garantit que le Service Worker ne met jamais en cache `/api/ai-insights` et ne renvoie jamais `index.html` sur une erreur API).*
+- **Polices Google** : stratégie `CacheFirst` (1 an).
+- **Enregistrement conditionnel** (`src/main.tsx`) : activé uniquement sur `http:` / `https:` pour ne pas interférer avec le protocole `app://` d'Electron.
+- **Installation** : bouton direct sur navigateurs Chromium (Edge/Chrome) et modale d'instructions *Partager → Sur l'écran d'accueil* sur Safari iOS (`PWAInstallButton.tsx`).
+
+---
+
+## Application Desktop Windows (Electron)
+
+Configurée dans `electron/main.cjs`, `electron/preload.cjs` et `electron-builder.json` :
+
+- **Protocole privilégié sécurisé `app://focusflow/index.html`** : sert `dist/` en conservant le support complet de `localStorage`, Fetch API et routage SPA (protégé contre le *path traversal*).
+- **Sécurité Electron** : `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, ouverture des liens externes dans le navigateur système (`shell.openExternal`).
+- **Instance unique** : `app.requestSingleInstanceLock()` ramène la fenêtre existante au premier plan.
+- **Réveil système** : `powerMonitor` (`resume`, `unlock-screen`) déclenche `window.dispatchEvent(new Event('focusflow:wake'))` pour recaler immédiatement le minuteur et vider la file de sync.
+- **Notifications natives** : `window.focusflowDesktop` expose `showNotification`, `scheduleNotification` et `cancelNotification` via IPC.
+- **Important pour le Coach IA en desktop** : l'app Electron charge un protocole `app://` sans serveur `/api` local. Pour activer Gemini dans le `.exe`, vous **devez** renseigner `VITE_API_BASE_URL` (ex: `https://votre-app.vercel.app`) avant `npm run build:exe`.
+
+---
+
+## Variables d'environnement
+
+Définies dans `.env.example` (ne jamais commiter de secrets dans le dépôt) :
+
+| Variable | Portée | Obligatoire ? | Description |
+| :--- | :--- | :--- | :--- |
+| `GEMINI_API_KEY` | **Serveur uniquement** (`server/aiInsights.ts` & `api/ai-insights.ts`) | Pour le Coach IA Gemini | Clé API Gemini (ne **jamais** préfixer par `VITE_`). Le nom doit être exactement `GEMINI_API_KEY`. |
+| `VITE_SUPABASE_URL` | Client (Vite) | Pour Auth & Cloud Sync | URL du projet Supabase (si absent → mode local `localStorage`). |
+| `VITE_SUPABASE_ANON_KEY` | Client (Vite) | Pour Auth & Cloud Sync | Clé publique anonyme Supabase (la sécurité repose sur les politiques RLS). |
+| `VITE_API_BASE_URL` | Client (Vite) | Uniquement Desktop Electron | URL de base du backend hébergeant `/api/ai-insights` (ex: `https://focusflow-ten-khaki.vercel.app`, sans slash final). |
+
+---
+
+## Installation, scripts & déploiement
 
 ### Prérequis
 - Node.js `>= 20`
-- npm `>= 10`
+- npm `>= 10` (`.npmrc` contient `legacy-peer-deps=true` — **ne pas supprimer**)
 
-### Démarrage
+### Démarrage local
 
 ```bash
-# 1. Cloner le dépôt et installer les dépendances
+# 1. Installer les dépendances
 npm install
 
-# 2. Configurer les variables d'environnement (optionnel en mode démo local)
+# 2. Copier et renseigner les variables d'environnement
 cp .env.example .env
 
 # 3. Lancer le serveur de développement (Express + Vite sur http://localhost:3000)
 npm run dev
 ```
 
-### Installation pour utilisation classique sur Windows 
+### Scripts disponibles (`package.json`)
 
-Aller sur le site avec Microsoft edge :
-https://focusflow-ten-khaki.vercel.app
-
-Dans la barre des tâches il y’aura une icône installée et suivez les indications du navigateur 
-
-
-
-
-
-### Scripts disponibles
-
-| Script | Description |
-| :--- | :--- |
-| `npm run dev` | Lance `server.ts` via `tsx` avec le middleware Vite sur le port `3000` |
-| `npm run build` | Compile l'application frontend dans `dist/` |
-| `npm run start` | Démarre le serveur Node.js en mode production |
-| `npm run lint` | Vérifie le typage TypeScript (`tsc --noEmit`) |
-
----
-
-## Variables d'environnement
-
-| Variable | Portée | Description |
+| Script | Commande | Description |
 | :--- | :--- | :--- |
-| `GEMINI_API_KEY` | Serveur (`server.ts`) | Clé API Gemini utilisée par `POST /api/ai-insights` (injectée via les secrets serveur ; si absente, le fallback local s'active automatiquement). |
-| `VITE_GEMINI_API_KEY` | Client (optionnel / référence) | Identifiant de clé côté client si une configuration front-end directe est utilisée hors proxy serveur. |
-| `VITE_SUPABASE_URL` | Client | URL du projet Supabase pour activer la persistance distante (remplacement de `localStorage` dans `metricsService.ts`). |
-| `VITE_SUPABASE_ANON_KEY` | Client | Clé publique anonyme Supabase (les accès aux données utilisateur reposent sur les politiques RLS). |
+| `npm run dev` | `tsx server.ts` | Serveur Express + Vite en mode développement (port `3000`) |
+| `npm run lint` | `tsc --noEmit` | Vérification complète du typage TypeScript |
+| `npm run build` | `vite build` | Compile le frontend et le Service Worker PWA dans `dist/` |
+| `npm run start` | `node server.ts` | Lance le serveur Node.js en mode production (`NODE_ENV=production`) |
+| `npm run preview` | `vite preview` | Prévisualise le build statique `dist/` |
+| `npm run clean` | `rm -rf dist server.js` | Nettoie les artefacts de build |
+| `npm run electron:dev` | `electron .` | Lance l'application Electron (après `npm run build` ou avec `ELECTRON_START_URL`) |
+| `npm run build:exe` | `npm run build && electron-builder --win` | Génère l'installeur NSIS et le binaire portable Windows dans `dist-electron/` |
+
+### Déploiement sur Vercel
+
+1. Commande de build : `npm run build` · Dossier de sortie : `dist`.
+2. Vercel détecte et déploie automatiquement `api/ai-insights.ts` sur `/api/ai-insights`.
+3. Dans **Vercel → Settings → Environment Variables**, ajoutez :
+   - `GEMINI_API_KEY` (cochée sur **Production** et **Preview** — sans préfixe ni suffixe)
+   - `VITE_SUPABASE_URL`
+   - `VITE_SUPABASE_ANON_KEY`
+4. **Piège fréquent** : après ajout ou renommage d'une variable d'environnement, déclenchez un **redéploiement sans cache** (`Redeploy` → décocher *Use existing Build Cache*).
 
 ---
 
-## Déploiement (Vercel / Node.js)
+## Guide de contribution & pièges connus (Humains & IA)
 
-1. **Build statique ou full-stack** :
-   - Commande de build : `npm run build`
-   - Dossier de sortie frontend : `dist`
-2. **Variables d'environnement** :
-   - Ajoutez `GEMINI_API_KEY` (et, lorsque la bascule Supabase est activée, `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY`) dans les paramètres du projet sur **Vercel** (ou votre hébergeur Node.js).
-3. **Exécution en production** :
-   - Démarrez le serveur avec `npm run start` (`NODE_ENV=production`) pour servir à la fois les assets compilés de `dist/` et la route `/api/ai-insights`.
+### Invariants à préserver impérativement
+1. **Synchroniser `server/aiInsights.ts` et `api/ai-insights.ts`** : si vous modifiez le prompt, le modèle, `thinkingConfig` ou `responseSchema`, appliquez exactement le même changement dans les deux fichiers (ne pas réintroduire d'import relatif entre `api/` et `server/`).
+2. **Ne jamais casser le fallback hors-ligne vs erreurs en ligne du Coach IA** :
+   - Hors-ligne (`!isOnline()` ou erreur réseau) → `buildLocalAIInsights()`.
+   - En ligne avec réponse HTTP d'erreur (`503`, `502`, `400`, non-JSON) → afficher explicitement l'erreur à l'utilisateur.
+3. **Conserver `NetworkOnly` et `navigateFallbackDenylist` pour `/api/`** dans `vite.config.ts`.
+4. **Ne jamais exposer `GEMINI_API_KEY` côté client** (pas de `VITE_GEMINI_API_KEY` dans le bundle).
+5. **Passer systématiquement par `metricsService` et `authService`** pour toute lecture/écriture `localStorage` ou Supabase.
+6. **Éviter `filter: blur()` et `drop-shadow` SVG** pour prévenir le banding sur les thèmes sombres ; réutiliser `hexToRgba()` de `src/utils/themes.ts`.
+7. **Conserver `.npmrc` (`legacy-peer-deps=true`)** pour garantir des installations reproductibles.
+
+### Où modifier quoi ? (Carte de navigation rapide)
+
+| Besoin | Fichier(s) à consulter |
+| :--- | :--- |
+| Durée par défaut, calculs de stats, streaks, top jours | `src/services/metricsService.ts` |
+| Logique de file hors-ligne, retries, fusion offline, Realtime | `src/services/metricsService.ts`, `src/App.tsx` |
+| Prompt, modèle ou schéma JSON du Coach IA | `server/aiInsights.ts` **et** `api/ai-insights.ts` |
+| Moteur de coaching local hors-ligne | `buildLocalAIInsights()` dans `src/services/metricsService.ts` |
+| Précision du minuteur, cycles 4:1, Web Worker | `src/hooks/usePomodoroTimer.ts` |
+| Notifications background (Web / PWA / Electron) | `src/services/notificationService.ts`, `public/sw-notifications.js`, `electron/main.cjs`, `electron/preload.cjs` |
+| Connexion, inscription, maintien de session hors-ligne | `src/services/authService.ts`, `src/lib/supabase.ts`, `src/components/LoginScreen.tsx` |
+| Palette de couleurs, mode sombre/clair | `src/utils/themes.ts`, `src/index.css` |
+| Graphiques interactifs et scrubbing tactile | `src/components/StatsView.tsx` |
+| Packaging Windows `.exe` | `electron-builder.json`, `electron/main.cjs`, `electron/preload.cjs` |
+
+### Checklist avant commit / PR
+
+```bash
+npm run lint   # Doit passer avec 0 erreur (tsc --noEmit)
+npm run build  # Doit compiler dist/ + manifest.json + sw.js sans erreur
+```

@@ -1,3 +1,8 @@
+/**
+ * @file src/components/OfflineIndicator.tsx
+ * @description Bandeau flottant discret affiché uniquement lorsque `useOnlineStatus()`
+ * détecte une perte de connexion réseau, confirmant que la sauvegarde locale reste active.
+ */
 import React from 'react';
 import { WifiOff } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';

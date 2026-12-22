@@ -1,3 +1,11 @@
+/**
+ * @file src/utils/sound.ts
+ * @description Carillon synthétisé à la volée via Web Audio API (aucun fichier audio externe).
+ * Joue un accord doux à deux notes (Do5 523.25 Hz -> Sol5 783.99 Hz) et ignore silencieusement
+ * les blocages d'autoplay du navigateur.
+ */
+
+/** Joue le signal sonore de transition/fin de session Pomodoro. */
 export function playNotificationChime(): void {
   try {
     const AudioCtx =

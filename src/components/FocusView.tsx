@@ -1,3 +1,15 @@
+/**
+ * @file src/components/FocusView.tsx
+ * @description Vue principale du minuteur Pomodoro et de gestion des tâches de la session.
+ *
+ * Détails techniques notables :
+ * - L'anneau SVG évite tout filtre `drop-shadow` (source d'artefacts de banding/pixellisation)
+ *   au profit d'un halo radial multi-paliers (`hexToRgba`) et d'un double tracé translucide.
+ * - À l'arrêt avant le premier démarrage (`!hasStarted && progressRatio === 0`), affiche un
+ *   arc décoratif discret de 25 % ; dès le lancement, reflète la progression exacte.
+ * - Le champ d'estimation de tâche est un input numérique libre borné entre `1` et `99` blocs.
+ * - Toute la logique métier (ticks, notifications, persistance) vit dans `App` / `usePomodoroTimer`.
+ */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,

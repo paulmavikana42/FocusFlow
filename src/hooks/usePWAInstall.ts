@@ -1,3 +1,12 @@
+/**
+ * @file src/hooks/usePWAInstall.ts
+ * @description Hook gérant la détection d'environnement et l'installation PWA.
+ *
+ * Distingue 3 cas :
+ * - Electron desktop (`userAgent` contient `electron`) : déjà natif, masque les invites d'install.
+ * - Navigateur Chromium (`beforeinstallprompt`) : expose `isInstallable` et `install()`.
+ * - Safari iOS (`iphone|ipad|ipod`) : expose `isIOS` pour afficher un guide manuel d'ajout à l'écran d'accueil.
+ */
 import { useEffect, useState } from 'react';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -5,6 +14,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+/** Retourne les drapeaux d'installabilité et l'action `install()` pour la PWA FocusFlow. */
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);

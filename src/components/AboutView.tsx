@@ -1,3 +1,14 @@
+/**
+ * @file src/components/AboutView.tsx
+ * @description Page éditoriale **À propos** alignée sur la charte visuelle de l'application.
+ *
+ * Contenu :
+ * - Hero éditorial avec accès directs vers le minuteur et les statistiques.
+ * - Explorateur interactif du cycle Pomodoro (*Concentration*, *Pause courte*, *Pause longue*)
+ *   synchronisé en direct avec les durées configurées (`settings`).
+ * - 3 piliers d'architecture (horloge réelle, hors-ligne/sync, Coach IA Gemini/local).
+ * - Raccourcis clavier/tactiles et récapitulatif du rythme actif avec lien vers les réglages.
+ */
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,

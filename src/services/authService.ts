@@ -1,8 +1,22 @@
+/**
+ * @file src/services/authService.ts
+ * @description Couche d'authentification hybride Supabase + cache local résilient hors-ligne.
+ *
+ * Principes clés :
+ * - Si Supabase n'est pas configuré (`VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`),
+ *   bascule sur une session de démonstration locale (`localStorage`).
+ * - En cas de coupure réseau pendant `getSession()` ou un rafraîchissement de jeton JWT,
+ *   conserve la session mise en cache (`focusflow_auth_session_v1`) pour ne jamais déconnecter
+ *   brutalement l'utilisateur hors-ligne. Seul un `SIGNED_OUT` explicite ou `logout()` purge la session.
+ * - Déduplique les rafraîchissements JWT concurrents via `inFlightSessionRefresh`.
+ * - Nettoie le cache des analyses IA (`focusflow_ai_insights_v1`) à la déconnexion.
+ */
 import type { Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
 const AUTH_STORAGE_KEY = 'focusflow_auth_session_v1';
 
+/** Représentation locale minimaliste d'une session utilisateur authentifiée. */
 export interface AuthSession {
   userId?: string;
   email: string;
@@ -28,6 +42,10 @@ function readLocalSession(): AuthSession | null {
   }
 }
 
+/**
+ * Détermine si une erreur correspond probablement à une indisponibilité réseau ou un timeout
+ * (utilisé à la fois par `metricsService` pour la file de sync et pour le fallback IA local).
+ */
 export function isLikelyNetworkError(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return true;
@@ -58,14 +76,20 @@ export function isLikelyNetworkError(err: unknown): boolean {
 let inFlightSessionRefresh: Promise<boolean> | null = null;
 
 export const authService = {
+  /** Indique si l'authentification distante Supabase est active. */
   isRemoteAuthEnabled(): boolean {
     return isSupabaseConfigured && Boolean(supabase);
   },
 
+  /** Lit immédiatement la session en cache (`localStorage`) pour un bootstrap UI sans flash. */
   getCachedSession(): AuthSession | null {
     return readLocalSession();
   },
 
+  /**
+   * Garantit un jeton JWT valide (marge de sécurité de 90 s avant expiration).
+   * Déduplique les appels parallèles via `inFlightSessionRefresh`.
+   */
   async ensureFreshSession(forceRefresh = false): Promise<boolean> {
     if (!isSupabaseConfigured || !supabase) return true;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -109,6 +133,10 @@ export const authService = {
     return inFlightSessionRefresh;
   },
 
+  /**
+   * Récupère la session active depuis Supabase et retombe sur le cache local
+   * en cas d'erreur réseau transitoire ou de mode hors-ligne.
+   */
   async getSession(): Promise<AuthSession | null> {
     if (isSupabaseConfigured && supabase) {
       try {
@@ -249,6 +277,7 @@ export const authService = {
     }
   },
 
+  /** Déconnecte l'utilisateur, purge le cache d'auth et le cache des analyses IA. */
   async logout(): Promise<void> {
     localStorage.removeItem(AUTH_STORAGE_KEY);
     localStorage.removeItem('focusflow_ai_insights_v1');
@@ -261,6 +290,10 @@ export const authService = {
     }
   },
 
+  /**
+   * S'abonne aux transitions d'état d'authentification Supabase.
+   * Ignore les sessions `null` non accompagnées d'un `SIGNED_OUT` explicite si un cache existe.
+   */
   onAuthStateChange(callback: (session: AuthSession | null) => void): () => void {
     if (!isSupabaseConfigured || !supabase) {
       return () => {};

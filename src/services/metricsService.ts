@@ -1,3 +1,36 @@
+/**
+ * @file src/services/metricsService.ts
+ * @description Couche centrale d'accès aux données, de synchronisation hors-ligne,
+ * de calcul statistique et d'orchestration du Coach IA (Gemini + moteur local).
+ *
+ * Règle d'architecture : aucun composant React ne lit ou n'écrit directement `localStorage`
+ * ou Supabase — tout transite par ce service.
+ *
+ * Stockage local (`localStorage`) :
+ * - `focusflow_settings_v1`   : réglages utilisateur (`UserSettings`).
+ * - `focusflow_sessions_v1`   : sessions Pomodoro enregistrées (`PomodoroSession[]`).
+ * - `focusflow_tasks_v1`      : tâches actives et archivées (`Task[]`).
+ * - `focusflow_sync_queue_v1` : file d'attente FIFO de mutations hors-ligne (`SyncOperation[]`).
+ * - `focusflow_ai_insights_v1`: dernière synthèse du Coach IA mise en cache.
+ *
+ * Tables Supabase (protégées par RLS `auth.uid() = user_id`) :
+ * - `user_settings`, `sessions`, `tasks` (+ abonnement Realtime via `subscribeToRemoteChanges`).
+ *
+ * Stratégie Offline-First :
+ * 1. Toute écriture met d'abord à jour `localStorage` (UI instantanée).
+ * 2. Si hors-ligne ou en cas d'erreur retryable (réseau, timeout, JWT expiré, 408/429/5xx),
+ *    l'opération est mise en file d'attente avec fusion/déduplication intelligente
+ *    (ex: les mises à jour sur une tâche créée hors-ligne sont fusionnées dans son `insert_task`).
+ * 3. `flushSyncQueue()` rejoue la file avec backoff exponentiel (2 s -> 30 s) sur reconnexion,
+ *    focus fenêtre, visibilité ou réveil OS (`focusflow:wake`).
+ *
+ * Pipeline Coach IA (`generateAIInsights`) :
+ * - Calcule localement 16 indicateurs numériques anonymisés via `computeAnalyticsSummary()`
+ *   à partir des données déjà en cache (évite des allers-retours Supabase bloquants).
+ * - Hors-ligne (ou perte réseau) : bascule sur `buildLocalAIInsights(summary)` (`source: 'local'`).
+ * - En ligne : appelle `POST /api/ai-insights` (ou `${VITE_API_BASE_URL}/api/ai-insights`
+ *   sous Electron) sans masquer les erreurs serveur/configuration (`503`, `502`, etc.).
+ */
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { authService, isLikelyNetworkError } from './authService';
 
@@ -211,6 +244,11 @@ function writeSyncQueue(queue: SyncOperation[]): void {
   }
 }
 
+/**
+ * Ajoute une opération à la file de synchronisation hors-ligne avec déduplication par `dedupeKey`.
+ * Si une tâche a été créée hors-ligne et modifiée avant synchro, fusionne directement
+ * les champs (`status`, `completed_at`, `completed_pomodoros`) dans le `insert_task` en attente.
+ */
 function enqueueSyncOperation(op: SyncOperation): void {
   const queue = readSyncQueue();
 
@@ -470,6 +508,10 @@ interface AnalyticsSummaryPayload {
   avgEstimatedAbandoned: number;
 }
 
+/**
+ * Agrège de façon 100 % déterministe les sessions et tâches locales en 16 métriques anonymes.
+ * Garantit la confidentialité (Privacy-by-Design) : aucun texte libre ne transite vers Gemini.
+ */
 function computeAnalyticsSummary(
   sessions: PomodoroSession[],
   tasks: Task[]
@@ -579,6 +621,10 @@ function formatAvgBlocks(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1).replace('.', ',');
 }
 
+/**
+ * Moteur de coaching local déterministe (utilisé hors-ligne ou en cas de coupure réseau).
+ * Reproduit la même structure en 3 axes que Gemini, avec explication pédagogique du ratio réel/estimé.
+ */
 function buildLocalAIInsights(summary: AnalyticsSummaryPayload): AIInsights {
   const regularityTitle =
     summary.currentStreakDays >= 5
@@ -1060,6 +1106,13 @@ export const metricsService = {
     }
   },
 
+  /**
+   * Vide séquentiellement la file de mutations hors-ligne vers Supabase.
+   * - Dédupliqué via `inFlightFlush` pour éviter les envois concurrents.
+   * - Tente un rafraîchissement JWT unique en cas d'erreur d'authentification en cours de route.
+   * - Traite le code PostgreSQL `23505` (doublon sur insert idempotent) comme un succès.
+   * - Préserve les nouvelles opérations ajoutées pendant l'exécution du flush.
+   */
   async flushSyncQueue(): Promise<number> {
     if (inFlightFlush) {
       return inFlightFlush;
@@ -1791,6 +1844,13 @@ export const metricsService = {
     return buildTaskHistory(tasks, period);
   },
 
+  /**
+   * Génère les 3 axes de coaching (Régularité, Tâches & Estimation, Recommandation).
+   * - Lit d'abord les caches locaux pour appeler Gemini sans latence Supabase superflue.
+   * - Bascule automatiquement vers `buildLocalAIInsights()` si le navigateur est hors-ligne.
+   * - Supporte `VITE_API_BASE_URL` pour l'application Windows Electron (`app:` / `file:`).
+   * - Propage explicitement les erreurs serveur/configuration (HTTP `503`/`502`, réponse non-JSON).
+   */
   async generateAIInsights(): Promise<AIInsights> {
     let sessions = readLocalSessions();
     let tasks = readLocalTasks();

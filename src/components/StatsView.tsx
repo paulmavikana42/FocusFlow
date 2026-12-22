@@ -1,3 +1,16 @@
+/**
+ * @file src/components/StatsView.tsx
+ * @description Tableau de bord analytique regroupant deux sous-vues :
+ * 1. **Mes statistiques** (`Jour`, `Semaine`, `Mois`, `Année`) : 4 KPI, graphique en barres
+ *    interactif (scrubbing tactile/souris), anneau de répartition Focus/Pause et barre d'objectif.
+ * 2. **Historique** (`7 jours`, `30 jours`, `12 mois`, `Tout`) : deltas comparatifs réels
+ *    face à la période précédente équivalente, courbe lissée Catmull-Rom/Bézier adaptative
+ *    mesurée par `ResizeObserver`, top 3 jours, historique des tâches filtrable, bannière
+ *    dynamique et module **Analyse & Coach IA** (`AICoachCard`).
+ *
+ * Lit immédiatement les caches synchrones de `metricsService` (zéro spinner) et se réactualise
+ * dès que `refreshTrigger` est incrémenté par `App.tsx`.
+ */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,

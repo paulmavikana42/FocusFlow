@@ -1,8 +1,26 @@
+/**
+ * @file api/ai-insights.ts
+ * @description Fonction Serverless Vercel autonome exposant `POST /api/ai-insights`.
+ *
+ * Pourquoi ce fichier est-il volontairement dupliqué/autonome (sans import depuis `../server/aiInsights`) ?
+ * Le projet déclare `"type": "module"` dans `package.json`. Sur Vercel, un import TypeScript
+ * relatif sans extension `.js` en dehors du dossier `api/` provoque des plantages `500` non-JSON
+ * au démarrage de la fonction. Garder ce handler 100 % autonome garantit un déploiement fiable.
+ *
+ * Contrat partagé avec `server/aiInsights.ts` :
+ * - Toute évolution du prompt, du modèle (`gemini-4-hydrogen`), de `thinkingLevel` (`LOW`) ou du
+ *   `responseSchema` doit être répercutée dans les deux fichiers.
+ * - Retourne toujours du JSON (avec `Content-Type: application/json; charset=utf-8`), y compris
+ *   sur erreur (`503` si `GEMINI_API_KEY` absente avec diagnostic des variables contenant `GEMINI`,
+ *   `400` payload invalide, `405` méthode non autorisée, `502` erreur Gemini).
+ * - Les requêtes vers `/api/*` sont exclues du cache PWA dans `vite.config.ts` (`NetworkOnly`).
+ */
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 let cachedClientKey: string | null = null;
 let cachedClient: GoogleGenAI | null = null;
 
+/** Retourne une instance `GoogleGenAI` mise en cache tant que la clé API reste identique. */
 function getGeminiClient(apiKey: string): GoogleGenAI {
   if (cachedClient && cachedClientKey === apiKey) {
     return cachedClient;
@@ -51,6 +69,7 @@ interface AnalyticsSummaryPayload {
   avgEstimatedAbandoned: number;
 }
 
+/** Lit `GEMINI_API_KEY` en ignorant les chaînes vides et le placeholder `MY_GEMINI_API_KEY`. */
 function getConfiguredGeminiApiKey(): string | null {
   const raw = process.env.GEMINI_API_KEY?.trim();
   if (!raw || raw === 'MY_GEMINI_API_KEY') {
@@ -59,12 +78,17 @@ function getConfiguredGeminiApiKey(): string | null {
   return raw;
 }
 
+/** Supprime d'éventuelles balises Markdown ```json ... ``` renvoyées malgré `responseMimeType`. */
 function stripMarkdownFences(text: string): string {
   const trimmed = text.trim();
   const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fencedMatch ? fencedMatch[1].trim() : trimmed;
 }
 
+/**
+ * Parse le corps JSON de manière compatible avec tous les runtimes Node/Vercel
+ * (corps déjà parsé, chaîne brute, ou flux ReadableStream `req.on('data')`).
+ */
 async function readRequestBody(req: ServerlessRequest): Promise<unknown> {
   if (req.body !== undefined) {
     if (typeof req.body === 'string') {
@@ -102,6 +126,9 @@ async function readRequestBody(req: ServerlessRequest): Promise<unknown> {
   });
 }
 
+/**
+ * Point d'entrée Serverless Vercel pour `POST /api/ai-insights` (et pré-vol CORS `OPTIONS`).
+ */
 export default async function handler(
   req: ServerlessRequest,
   res: ServerlessResponse

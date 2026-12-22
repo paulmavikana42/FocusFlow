@@ -1,3 +1,7 @@
+/**
+ * @file src/components/HourglassLogo.tsx
+ * @description Logo vectoriel sablier de FocusFlow utilisant un dégradé SVG adapté au thème actif.
+ */
 import React from 'react';
 import { ThemeName } from '../services/metricsService';
 import { THEME_PALETTES } from '../utils/themes';

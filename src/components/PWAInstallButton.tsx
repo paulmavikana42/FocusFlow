@@ -1,3 +1,9 @@
+/**
+ * @file src/components/PWAInstallButton.tsx
+ * @description Bouton contextuel d'installation PWA affiché dans `SettingsView`.
+ * Masqué si l'application est déjà installée ou exécutée dans Electron.
+ * Sur iOS Safari, ouvre un guide modal expliquant *Partager > Sur l'écran d'accueil*.
+ */
 import React, { useState } from 'react';
 import { Download, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';

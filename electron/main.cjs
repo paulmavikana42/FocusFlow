@@ -1,3 +1,18 @@
+/**
+ * @file electron/main.cjs
+ * @description Processus principal Electron de l'application desktop FocusFlow (Windows `.exe`).
+ *
+ * Responsabilités :
+ * - Sert le build statique `dist/` via un protocole privilégié sécurisé `app://focusflow/...`
+ *   (évite les limitations de `file://` avec `localStorage`, Fetch API et le routage SPA).
+ * - Impose un verrou d'instance unique (`requestSingleInstanceLock`).
+ * - Gère la planification et la déduplication par `tag` des notifications natives Windows
+ *   via IPC (voir `electron/preload.cjs`), garantissant leur déclenchement même si la fenêtre
+ *   est réduite ou en arrière-plan.
+ * - Écoute `powerMonitor` (`resume` / `unlock-screen`) pour diffuser l'événement personnalisé
+ *   `focusflow:wake` dans le renderer afin de recaler immédiatement le minuteur et la sync cloud.
+ * - En développement, peut charger un serveur local via `ELECTRON_START_URL`.
+ */
 const {
   app,
   BrowserWindow,
@@ -17,6 +32,7 @@ const DIST_DIR = path.resolve(__dirname, '../dist');
 const ICON_PATH = path.resolve(__dirname, 'assets/icon.png');
 const PRELOAD_PATH = path.resolve(__dirname, 'preload.cjs');
 
+// Déclare `app://` comme schéma standard sécurisé avant `app.whenReady()`
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'app',
@@ -35,9 +51,12 @@ if (!singleInstanceLock) {
 }
 
 let mainWindow = null;
+/** Timers `setTimeout` actifs côté processus principal, indexés par `tag` de notification. */
 const scheduledNotifications = new Map();
+/** Historique borné (50 entrées) des tags déjà affichés pour éviter tout doublon IPC/renderer. */
 const firedNotificationTags = new Set();
 
+/** Affiche une notification système native et ramène la fenêtre principale au clic. */
 function showDesktopNotification({ title, body, tag }) {
   if (!title || !Notification.isSupported()) return;
   if (tag) {
@@ -65,6 +84,7 @@ function showDesktopNotification({ title, body, tag }) {
   notification.show();
 }
 
+/** Annule le timer natif d'un `tag` donné, ou tous les timers si `tag` est omis. */
 function clearDesktopNotificationTimer(tag) {
   if (!tag) {
     for (const timerId of scheduledNotifications.values()) {
@@ -80,6 +100,10 @@ function clearDesktopNotificationTimer(tag) {
   }
 }
 
+/**
+ * Résout une URL `app://focusflow/...` vers un fichier sûr dans `dist/`.
+ * Protège contre le path traversal et retombe sur `index.html` pour les routes SPA.
+ */
 function resolveDistFile(requestUrl) {
   const parsed = new URL(requestUrl);
   let pathname = decodeURIComponent(parsed.pathname);
@@ -95,6 +119,7 @@ function resolveDistFile(requestUrl) {
   return path.join(DIST_DIR, 'index.html');
 }
 
+/** Crée la fenêtre principale sandboxée (`contextIsolation: true`, `nodeIntegration: false`). */
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,

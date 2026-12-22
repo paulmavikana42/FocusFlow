@@ -1,3 +1,12 @@
+/**
+ * @file src/components/SettingsView.tsx
+ * @description Vue de configuration des durées Pomodoro, de l'objectif quotidien, du son,
+ * du mode sombre/clair, du thème d'accent (`Violet`, `Nuit Émeraude`, `Bleu Abysse`),
+ * des notifications système et de l'installation PWA.
+ *
+ * Maintient un état brouillon (`draft`) synchronisé avec `settings` ; les changements
+ * ne sont persistés (local + file Supabase) qu'au clic sur **Enregistrer** ou **Réinitialiser**.
+ */
 import React, { useEffect, useState } from 'react';
 import {
   Bell,

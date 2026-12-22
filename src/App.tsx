@@ -1,3 +1,21 @@
+/**
+ * @file src/App.tsx
+ * @description Composant racine orchestrant l'authentification, le bootstrap local-first,
+ * la synchronisation multi-appareils en arrière-plan, le minuteur global et la navigation.
+ *
+ * Décisions d'architecture majeures :
+ * - **Bootstrap instantané depuis le cache** (`getInitialBootstrapState`) : évite tout
+ *   écran blanc si une session en cache existe, y compris hors-ligne.
+ * - **Minuteur global** : `usePomodoroTimer` est monté ici (et non dans `FocusView`) afin
+ *   que le décompte, la sonnerie et la complétion de session continuent même si l'utilisateur
+ *   consulte `Stats`, `Settings` ou `About`.
+ * - **Synchronisation fluide non bloquante** (`syncAllInBackground`) : déclenchée au démarrage,
+ *   au retour réseau (`online`), au réveil OS (`focusflow:wake`), au focus/visibilité,
+ *   via Supabase Realtime (debounce 350 ms), toutes les 20 s en polling léger, et sur
+ *   changement d'onglet — en comparant les snapshots JSON pour limiter les re-renders inutiles.
+ * - **Raccourcis clavier globaux** : `Espace` (Start/Pause) et `R` (Reset), ignorés lorsque
+ *   le focus se trouve dans un champ de saisie (`INPUT`, `TEXTAREA`, `SELECT`, `contentEditable`).
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AboutView } from './components/AboutView';
 import { BackgroundWaves } from './components/BackgroundWaves';
@@ -25,6 +43,7 @@ import {
 import { notificationService } from './services/notificationService';
 import { applyThemeVariables } from './utils/themes';
 
+/** Charge de manière synchrone l'état initial depuis `localStorage` pour un démarrage instantané. */
 function getInitialBootstrapState() {
   const cachedSession = authService.getCachedSession();
   if (!cachedSession) {
@@ -57,6 +76,7 @@ function getInitialBootstrapState() {
   };
 }
 
+/** Coquille applicative principale de FocusFlow. */
 export function App() {
   const [bootstrap] = useState(getInitialBootstrapState);
   const [authSession, setAuthSession] = useState<AuthSession | null>(bootstrap.session);

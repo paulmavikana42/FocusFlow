@@ -1,3 +1,17 @@
+/**
+ * @file vite.config.ts
+ * @description Configuration Vite 8 + Tailwind CSS v4 + PWA (`vite-plugin-pwa`).
+ *
+ * Points critiques à préserver :
+ * - `workbox.importScripts: ['/sw-notifications.js']` : injecte le gestionnaire de
+ *   notifications de fin de session en arrière-plan dans le Service Worker.
+ * - `navigateFallbackDenylist` + règle `NetworkOnly` sur `/api/...` :
+ *   empêche le Service Worker d'intercepter ou de mettre en cache les appels au Coach IA
+ *   (`/api/ai-insights`) et garantit que le fallback SPA ne renvoie jamais `index.html`
+ *   à la place d'une réponse API JSON.
+ * - `copy-unbundled-src-assets` : copie `src/assets/` vers `dist/src/assets/` en build.
+ * - `hmr` / `watch` pilotés par `DISABLE_HMR`.
+ */
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';

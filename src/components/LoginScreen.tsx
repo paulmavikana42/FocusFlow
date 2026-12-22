@@ -1,3 +1,8 @@
+/**
+ * @file src/components/LoginScreen.tsx
+ * @description Écran d'authentification (connexion, création de compte et réinitialisation
+ * de mot de passe). Délègue toute opération à `authService` (Supabase ou fallback local).
+ */
 import React, { useState } from 'react';
 import { authService, type AuthSession } from '../services/authService';
 import type { ThemeName } from '../services/metricsService';

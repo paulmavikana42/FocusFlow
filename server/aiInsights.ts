@@ -1,8 +1,32 @@
+/**
+ * @file server/aiInsights.ts
+ * @description Gestionnaire serveur partagé (utilisé par Express dans `server.ts`)
+ * pour l'endpoint `POST /api/ai-insights`.
+ *
+ * Points clés d'architecture :
+ * - Reçoit un condensé statistique anonymisé (`AnalyticsSummaryPayload`) : aucun titre
+ *   de tâche, aucun e-mail et aucune session brute ne quitte le client.
+ * - Réutilise un singleton `GoogleGenAI` mis en cache tant que `GEMINI_API_KEY` ne change pas,
+ *   afin de limiter le surcoût d'initialisation entre requêtes.
+ * - Utilise le modèle `gemini-4-hydrogen` avec `ThinkingLevel.LOW` pour privilégier
+ *   la réactivité tout en conservant un coaching concis et fiable.
+ * - Impose un `responseSchema` JSON strict (6 champs en français).
+ * - Ne masque jamais une erreur réelle : renvoie `503` si la clé est absente,
+ *   `400` si le payload est invalide, et `502` si l'API Gemini échoue.
+ *
+ * Attention : ce fichier est dupliqué de manière autonome dans `api/ai-insights.ts`
+ * car le runtime serverless Vercel en ESM (`"type": "module"`) résout mal les imports
+ * TypeScript relatifs sans extension hors du dossier `api/`. Toute modification de prompt,
+ * de schéma ou de modèle doit être répercutée dans les deux fichiers.
+ */
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 let cachedClientKey: string | null = null;
 let cachedClient: GoogleGenAI | null = null;
 
+/**
+ * Retourne une instance `GoogleGenAI` mise en cache pour la clé API courante.
+ */
 function getGeminiClient(apiKey: string): GoogleGenAI {
   if (cachedClient && cachedClientKey === apiKey) {
     return cachedClient;
@@ -19,6 +43,7 @@ function getGeminiClient(apiKey: string): GoogleGenAI {
   return cachedClient;
 }
 
+/** Résumé numérique anonymisé envoyé par `metricsService.generateAIInsights()`. */
 export interface AnalyticsSummaryPayload {
   totalFocusSessions: number;
   completedFocusSessions: number;
@@ -38,6 +63,7 @@ export interface AnalyticsSummaryPayload {
   avgEstimatedAbandoned: number;
 }
 
+/** Structure JSON exacte renvoyée au frontend (3 axes de coaching : titre + corps). */
 export interface AiInsightsResult {
   regularityTitle: string;
   regularityBody: string;
@@ -47,11 +73,16 @@ export interface AiInsightsResult {
   recommendationBody: string;
 }
 
+/** Réponse HTTP normalisée retournée à la couche Express. */
 export interface AiInsightsHttpResponse {
   status: number;
   body: AiInsightsResult | { error: string };
 }
 
+/**
+ * Lit `GEMINI_API_KEY` côté serveur en rejetant les valeurs vides ou le placeholder
+ * d'exemple `MY_GEMINI_API_KEY`.
+ */
 export function getConfiguredGeminiApiKey(): string | null {
   const raw = process.env.GEMINI_API_KEY?.trim();
   if (!raw || raw === 'MY_GEMINI_API_KEY') {
@@ -60,12 +91,22 @@ export function getConfiguredGeminiApiKey(): string | null {
   return raw;
 }
 
+/** Retire d'éventuelles balises Markdown ```json ... ``` autour du texte renvoyé par le modèle. */
 function stripMarkdownFences(text: string): string {
   const trimmed = text.trim();
   const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fencedMatch ? fencedMatch[1].trim() : trimmed;
 }
 
+/**
+ * Traite une requête analytique du Coach IA et appelle Gemini.
+ *
+ * Codes HTTP retournés :
+ * - `200` : JSON structuré `AiInsightsResult` prêt à afficher.
+ * - `400` : corps JSON invalide (`totalFocusSessions` manquant ou non numérique).
+ * - `503` : `GEMINI_API_KEY` non configurée côté serveur.
+ * - `502` : réponse vide/incomplète ou erreur amont de l'API Gemini.
+ */
 export async function handleAiInsightsRequest(
   rawBody: unknown
 ): Promise<AiInsightsHttpResponse> {

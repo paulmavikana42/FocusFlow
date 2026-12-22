@@ -1,5 +1,14 @@
+/**
+ * @file src/utils/themes.ts
+ * @description Système de thèmes dynamiques de FocusFlow (`Violet`, `Nuit Émeraude`, `Bleu Abysse`)
+ * combiné aux modes sombre et clair.
+ *
+ * Les couleurs d'accent sont exposées via `THEME_PALETTES` et injectées sous forme de variables CSS
+ * (`--ff-*`) sur `document.documentElement` par `applyThemeVariables()`.
+ */
 import { ThemeName } from '../services/metricsService';
 
+/** Jeu de tokens chromatiques associé à un thème d'accent FocusFlow. */
 export interface ThemePalette {
   name: ThemeName;
   accent: string;
@@ -13,6 +22,7 @@ export interface ThemePalette {
   ringEnd: string;
 }
 
+/** Catalogue complet des palettes supportées. */
 export const THEME_PALETTES: Record<ThemeName, ThemePalette> = {
   Violet: {
     name: 'Violet',
@@ -52,6 +62,10 @@ export const THEME_PALETTES: Record<ThemeName, ThemePalette> = {
   },
 };
 
+/**
+ * Convertit une couleur hexadécimale (`#RGB` ou `#RRGGBB`) en chaîne `rgba(r, g, b, alpha)`.
+ * Utilisé pour construire des dégradés radiaux multi-paliers lisses sans artefacts de banding.
+ */
 export function hexToRgba(hex: string, alpha: number): string {
   const cleaned = hex.replace('#', '').trim();
   const full =
@@ -70,6 +84,10 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/**
+ * Applique les variables CSS `--ff-*` et la classe `.dark` sur `<html>`
+ * en fonction du thème choisi et du mode sombre/clair.
+ */
 export function applyThemeVariables(themeName: ThemeName, darkMode: boolean): void {
   const palette = THEME_PALETTES[themeName] ?? THEME_PALETTES.Violet;
   const root = document.documentElement;
