@@ -444,6 +444,26 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    ambientSoundService.setRemoteHandlers({
+      onPlay: () => {
+        if (ambientPrefs.sound === 'none') return;
+        if (timer.mode === 'focus' && !timer.isRunning && timer.hasStarted) {
+          timer.togglePlayPause();
+        } else {
+          setIsPreviewingAmbient(true);
+        }
+      },
+      onPause: () => {
+        if (shouldPlayAmbientForFocus) {
+          timer.togglePlayPause();
+        } else {
+          setIsPreviewingAmbient(false);
+        }
+      },
+    });
+  }, [ambientPrefs.sound, shouldPlayAmbientForFocus, timer]);
+
+  useEffect(() => {
     return () => {
       ambientSoundService.stop(0.2);
     };
@@ -451,9 +471,6 @@ export function App() {
 
   const handleChangeAmbientSound = useCallback(
     (sound: AmbientSoundType) => {
-      if (sound !== 'none') {
-        ambientSoundService.unlock();
-      }
       setAmbientPrefs((prev) => {
         const next: AmbientPreferences = { ...prev, sound };
         writeAmbientPreferences(next);
@@ -461,8 +478,14 @@ export function App() {
       });
       if (sound === 'none') {
         setIsPreviewingAmbient(false);
-      } else if (!shouldPlayAmbientForFocus) {
-        setIsPreviewingAmbient(true);
+        ambientSoundService.stop(0.35);
+      } else {
+        // Appel synchrone dans le clic utilisateur pour autoriser <audio>.play() sur iOS Safari
+        ambientSoundService.unlock();
+        ambientSoundService.start(sound);
+        if (!shouldPlayAmbientForFocus) {
+          setIsPreviewingAmbient(true);
+        }
       }
     },
     [shouldPlayAmbientForFocus]
@@ -479,17 +502,28 @@ export function App() {
   }, []);
 
   const handleToggleAmbientPreview = useCallback(() => {
-    ambientSoundService.unlock();
-    setIsPreviewingAmbient((prev) => {
-      if (ambientPrefs.sound === 'none') return false;
-      return !prev;
-    });
-  }, [ambientPrefs.sound]);
+    if (ambientPrefs.sound === 'none') return;
+    if (isPreviewingAmbient) {
+      setIsPreviewingAmbient(false);
+      ambientSoundService.stop(0.45);
+    } else {
+      ambientSoundService.unlock();
+      ambientSoundService.start(ambientPrefs.sound);
+      setIsPreviewingAmbient(true);
+    }
+  }, [ambientPrefs.sound, isPreviewingAmbient]);
 
   const handleTogglePlayPauseWithAudio = useCallback(() => {
     ambientSoundService.unlock();
+    if (
+      ambientPrefs.sound !== 'none' &&
+      timer.mode === 'focus' &&
+      !timer.isRunning
+    ) {
+      ambientSoundService.start(ambientPrefs.sound);
+    }
     timer.togglePlayPause();
-  }, [timer]);
+  }, [ambientPrefs.sound, timer]);
 
   useEffect(() => {
     if (!authSession) return;
@@ -509,6 +543,13 @@ export function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         ambientSoundService.unlock();
+        if (
+          ambientPrefs.sound !== 'none' &&
+          timer.mode === 'focus' &&
+          !timer.isRunning
+        ) {
+          ambientSoundService.start(ambientPrefs.sound);
+        }
         timer.togglePlayPause();
       } else if (e.key === 'r' || e.key === 'R') {
         if (!e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -520,7 +561,7 @@ export function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [authSession, timer]);
+  }, [authSession, ambientPrefs.sound, timer]);
 
   const handleAuthSuccess = useCallback(
     async (session: AuthSession) => {

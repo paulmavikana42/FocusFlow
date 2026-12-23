@@ -321,7 +321,8 @@ Implémentées dans `src/services/ambientSoundService.ts` et exposées depuis le
   - **Salle de classe (`classroom`)** : voix et murmures réels de classe (`classroom_main.mp3`, `classroom_murmur.mp3`, `classroom_conv.mp3`).
   - **Bibliothèque (`library`)** : ambiances calmes stéréo `96 kbps` nettoyées (`library_room.mp3`, `library_hall.mp3`, `library_pages.mp3`).
 - **Lecture infinie non répétitive** : fenêtrage à départs aléatoires et fondus enchaînés *equal-power* (`linearRampToValueAtTime` en 5 paliers, compatible Safari/iOS WebKit sans `setValueCurveAtTime`), accompagnés d'un limiteur doux (`DynamicsCompressorNode`).
-- **Déverrouillage autoplay iOS/Chrome** : `unlock()` est appelé de manière synchrone dès un clic utilisateur ou la touche `Espace` (buffer silencieux 1 échantillon).
+- **Lecture en arrière-plan & écran verrouillé (iOS / Android)** : architecture hybride associant une piste principale sur élément `<audio>` HTML5 en boucle (résistant à la suspension d'`AudioContext`), la **Media Session API** (contrôles lecture/pause sur l'écran verrouillé synchronisés au minuteur) et `navigator.audioSession.type = 'playback'` (iOS 17+). Les couches Web Audio API enrichissent le mix dès que l'application est active et se resynchronisent au retour au premier plan.
+- **Déverrouillage autoplay iOS/Chrome** : `unlock()` et `start()` sont exécutés de manière synchrone dès un clic utilisateur ou la touche `Espace`.
 - **Aperçu & synchronisation minuteur** : possibilité de pré-écouter l'ambiance hors session ; pendant un bloc `focus` actif, la lecture se lance et s'arrête automatiquement avec le minuteur et reste continue lors de la navigation entre onglets.
 - **Mise en cache PWA** : chargement paresseux à la sélection puis stockage persistant dans `ambient-audio-cache` (`CacheFirst`, `rangeRequests: true`).
 

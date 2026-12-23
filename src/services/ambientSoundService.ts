@@ -1,13 +1,19 @@
 /**
  * @file src/services/ambientSoundService.ts
- * @description Moteur audio ambiant basé sur de **véritables enregistrements réels**
+ * @description Moteur audio ambiant hybride basé sur de **véritables enregistrements réels**
  * (domaine public / CC0, embarqués localement dans `/public/audio/` pour un fonctionnement
  * 100 % hors-ligne sur Web, PWA et Electron).
  *
- * - Tempête (`rain`) : orage intense + pluie lourde (zéro toit en tôle) + vrais éclairs
- *   et roulements de tonnerre complets déclenchés à intervalles imprévisibles.
- * - Fiabilité multi-navigateurs : `unlock()` synchrone (iOS Safari/Chrome), rampes linéaires
- *   compatibles WebKit, décodage Promise/callback, retour d'état (`loading`/`playing`/`error`).
+ * Architecture résiliente arrière-plan / écran verrouillé (iOS & Android) :
+ * - **Flux principal natif (`<audio>` HTML5 en boucle)** : contourne la suspension agressive
+ *   d'AudioContext en arrière-plan sur iOS Safari et Android Chrome.
+ * - **Media Session API (`navigator.mediaSession`)** : déclare la lecture comme un média
+ *   légitime avec contrôles lecture/pause sur l'écran verrouillé et la barre système.
+ * - **`navigator.audioSession.type = 'playback'`** (iOS 17+) : maintient l'audio écran
+ *   verrouillé et même lorsque le commutateur silencieux est activé.
+ * - **Couches secondaires Web Audio API** : ajoutent la variation infinie non répétitive
+ *   (crossfades equal-power, éclairs/tonnerres aléatoires, pages tournées) quand l'app
+ *   est active, et se resynchronisent automatiquement au retour au premier plan.
  */
 
 export type AmbientSoundType = 'none' | 'rain' | 'classroom' | 'library';
@@ -16,6 +22,11 @@ export type AmbientPlaybackStatus = 'idle' | 'loading' | 'playing' | 'error';
 export interface AmbientPreferences {
   sound: AmbientSoundType;
   volume: number; // 0.0 -> 1.0
+}
+
+export interface RemotePlaybackHandlers {
+  onPlay?: () => void;
+  onPause?: () => void;
 }
 
 export const AMBIENT_OPTIONS: Array<{
@@ -98,6 +109,11 @@ function assetUrl(file: string): string {
   return `${normalizedBase}audio/${file}`;
 }
 
+interface PrimaryTrackSpec {
+  file: string;
+  gain: number;
+}
+
 interface CrossfadeLayerSpec {
   file: string;
   gain: number;
@@ -126,28 +142,28 @@ interface OneShotOverlaySpec {
 }
 
 interface SoundSceneSpec {
+  /** Piste continue lue par un élément `<audio>` natif pour survivre à l'arrière-plan mobile. */
+  primary: PrimaryTrackSpec;
+  /** Couches secondaires non répétitives pilotées par Web Audio API. */
   layers: CrossfadeLayerSpec[];
+  /** Événements ponctuels (tonnerres complets ou pages tournées). */
   overlays?: OneShotOverlaySpec[];
 }
 
 const SCENE_SPECS: Record<Exclude<AmbientSoundType, 'none'>, SoundSceneSpec> = {
   rain: {
+    primary: {
+      file: 'storm_heavy.mp3',
+      gain: 0.9,
+    },
     layers: [
       {
-        file: 'storm_heavy.mp3',
-        gain: 0.96,
-        minWindowSec: 22,
-        maxWindowSec: 38,
-        crossfadeSec: 4.5,
-        drift: { minGain: 0.82, maxGain: 1.08, minSec: 6, maxSec: 12 },
-      },
-      {
         file: 'storm_night.mp3',
-        gain: 0.78,
+        gain: 0.72,
         minWindowSec: 20,
         maxWindowSec: 36,
         crossfadeSec: 4.5,
-        drift: { minGain: 0.62, maxGain: 0.92, minSec: 5, maxSec: 11 },
+        drift: { minGain: 0.56, maxGain: 0.88, minSec: 5, maxSec: 11 },
       },
       {
         file: 'rain_window.mp3',
@@ -159,7 +175,6 @@ const SCENE_SPECS: Record<Exclude<AmbientSoundType, 'none'>, SoundSceneSpec> = {
       },
     ],
     overlays: [
-      // Vrais éclairs et grondements complets (jamais coupés)
       {
         file: 'thunder_crack.mp3',
         minGain: 0.56,
@@ -193,15 +208,11 @@ const SCENE_SPECS: Record<Exclude<AmbientSoundType, 'none'>, SoundSceneSpec> = {
     ],
   },
   classroom: {
+    primary: {
+      file: 'classroom_main.mp3',
+      gain: 0.68,
+    },
     layers: [
-      {
-        file: 'classroom_main.mp3',
-        gain: 0.62,
-        minWindowSec: 14,
-        maxWindowSec: 24,
-        crossfadeSec: 3.5,
-        drift: { minGain: 0.48, maxGain: 0.74, minSec: 5, maxSec: 11 },
-      },
       {
         file: 'classroom_murmur.mp3',
         gain: 0.58,
@@ -220,22 +231,18 @@ const SCENE_SPECS: Record<Exclude<AmbientSoundType, 'none'>, SoundSceneSpec> = {
     ],
   },
   library: {
+    primary: {
+      file: 'library_room.mp3?v=2',
+      gain: 0.68,
+    },
     layers: [
       {
-        file: 'library_room.mp3?v=2',
-        gain: 0.62,
-        minWindowSec: 20,
-        maxWindowSec: 36,
-        crossfadeSec: 5.0,
-        drift: { minGain: 0.52, maxGain: 0.72, minSec: 7, maxSec: 14 },
-      },
-      {
         file: 'library_hall.mp3?v=2',
-        gain: 0.98,
+        gain: 0.94,
         minWindowSec: 15,
         maxWindowSec: 26,
         crossfadeSec: 4.0,
-        drift: { minGain: 0.8, maxGain: 1.12, minSec: 6, maxSec: 13 },
+        drift: { minGain: 0.78, maxGain: 1.08, minSec: 6, maxSec: 13 },
       },
     ],
     overlays: [
@@ -316,17 +323,32 @@ function createStereoPannerOrFallback(ctx: AudioContext, panValue: number): Audi
   return ctx.createGain();
 }
 
+type AudioSessionNavigator = Navigator & {
+  audioSession?: {
+    type: string;
+  };
+};
+
 class AmbientSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private bgAudio: HTMLAudioElement | null = null;
+  private bgAudioFile: string | null = null;
+  private bgFadeTimer: number | null = null;
+  private bgCurrentGain = 0;
+  private bgNeedsRandomSeek = false;
   private active: ActiveGraph | null = null;
+  private desiredSound: Exclude<AmbientSoundType, 'none'> | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private loadingPromises = new Map<string, Promise<AudioBuffer | null>>();
   private statusListeners = new Set<(status: AmbientPlaybackStatus) => void>();
+  private remoteHandlers: RemotePlaybackHandlers = {};
   private status: AmbientPlaybackStatus = 'idle';
   private startToken = 0;
   private volume = readAmbientPreferences().volume;
+  private lifecycleBound = false;
+  private mediaHandlersBound = false;
 
   private setStatus(next: AmbientPlaybackStatus): void {
     if (this.status === next) return;
@@ -348,11 +370,259 @@ class AmbientSoundEngine {
     };
   }
 
+  /** Permet de synchroniser l'UI lorsqu'un contrôle lecture/pause vient de l'écran verrouillé. */
+  setRemoteHandlers(handlers: RemotePlaybackHandlers): void {
+    this.remoteHandlers = handlers;
+  }
+
+  private setAudioSessionMode(mode: 'playback' | 'auto'): void {
+    if (typeof navigator === 'undefined') return;
+    const nav = navigator as AudioSessionNavigator;
+    try {
+      if (nav.audioSession && 'type' in nav.audioSession) {
+        nav.audioSession.type = mode;
+      }
+    } catch {
+      // Unsupported or restricted by browser
+    }
+  }
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound || typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+    this.lifecycleBound = true;
+
+    const handleResumeCheck = () => {
+      if (document.hidden || !this.desiredSound) return;
+
+      // Relance l'élément natif si l'OS l'a mis en pause pendant une interruption
+      if (this.bgAudio && this.bgAudio.paused) {
+        void this.bgAudio.play().catch(() => undefined);
+      }
+
+      // Reprend le contexte Web Audio et relance les couches secondaires si suspendues/fermées
+      if (!this.ctx || this.ctx.state === 'closed') {
+        const sound = this.desiredSound;
+        const ctx = this.ensureContext();
+        if (ctx && sound) {
+          this.startSecondaryLayers(sound, ctx, this.startToken);
+        }
+      } else if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => undefined);
+        if (!this.active || this.active.disposed || this.active.type !== this.desiredSound) {
+          this.startSecondaryLayers(this.desiredSound, this.ctx, this.startToken);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResumeCheck);
+    window.addEventListener('pageshow', handleResumeCheck);
+    window.addEventListener('focus', handleResumeCheck);
+  }
+
+  private ensureBgAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+
+    if (!this.bgAudio) {
+      const audio = new Audio();
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.setAttribute('playsinline', '');
+      audio.setAttribute('webkit-playsinline', '');
+      audio.setAttribute('x-webkit-airplay', 'allow');
+
+      audio.addEventListener('loadedmetadata', () => {
+        if (this.bgNeedsRandomSeek && Number.isFinite(audio.duration) && audio.duration > 8) {
+          this.bgNeedsRandomSeek = false;
+          try {
+            audio.currentTime = rand(0.5, audio.duration * 0.72);
+          } catch {
+            // Ignore seek race on streaming buffers
+          }
+        }
+      });
+
+      audio.addEventListener('playing', () => {
+        if (this.desiredSound) {
+          this.setStatus('playing');
+          this.updateMediaSessionState('playing');
+        }
+      });
+
+      audio.addEventListener('pause', () => {
+        if (!this.desiredSound) {
+          this.updateMediaSessionState('none');
+        } else if (this.bgAudio && this.bgAudio.paused) {
+          this.updateMediaSessionState('paused');
+        }
+      });
+
+      this.bgAudio = audio;
+    }
+
+    return this.bgAudio;
+  }
+
+  private clearBgFade(): void {
+    if (this.bgFadeTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.bgFadeTimer);
+      this.bgFadeTimer = null;
+    }
+  }
+
+  private getTargetBgVolume(sound: Exclude<AmbientSoundType, 'none'>): number {
+    const spec = SCENE_SPECS[sound];
+    return Math.max(0, Math.min(1, this.volume * spec.primary.gain));
+  }
+
+  private applyBgVolume(value: number): void {
+    const audio = this.bgAudio;
+    if (!audio) return;
+    const clamped = Math.max(0, Math.min(1, value));
+    this.bgCurrentGain = clamped;
+    try {
+      audio.volume = clamped;
+    } catch {
+      // iOS Safari exposes audio.volume as read-only (always follows hardware volume)
+    }
+  }
+
+  private fadeBgVolume(target: number, durationSec: number, onDone?: () => void): void {
+    this.clearBgFade();
+    const audio = this.bgAudio;
+    if (!audio) {
+      onDone?.();
+      return;
+    }
+
+    const startVal = this.bgCurrentGain;
+    const totalMs = Math.max(0, Math.round(durationSec * 1000));
+
+    // En arrière-plan les timers sont bridés : on applique immédiatement la valeur cible
+    if (
+      totalMs < 40 ||
+      (typeof document !== 'undefined' && document.hidden) ||
+      Math.abs(target - startVal) < 0.01
+    ) {
+      this.applyBgVolume(target);
+      onDone?.();
+      return;
+    }
+
+    const startedAt = Date.now();
+    this.bgFadeTimer = window.setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      const ratio = Math.min(1, elapsed / totalMs);
+      this.applyBgVolume(startVal + (target - startVal) * ratio);
+      if (ratio >= 1) {
+        this.clearBgFade();
+        onDone?.();
+      }
+    }, 30);
+  }
+
+  private bindMediaSessionHandlers(): void {
+    if (
+      this.mediaHandlersBound ||
+      typeof navigator === 'undefined' ||
+      !('mediaSession' in navigator)
+    ) {
+      return;
+    }
+    this.mediaHandlersBound = true;
+    const ms = navigator.mediaSession;
+
+    const safeSet = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Action unsupported on this platform
+      }
+    };
+
+    safeSet('play', () => {
+      if (this.remoteHandlers.onPlay) {
+        this.remoteHandlers.onPlay();
+      } else if (this.desiredSound) {
+        this.start(this.desiredSound);
+      } else {
+        const saved = readAmbientPreferences().sound;
+        if (saved !== 'none') this.start(saved);
+      }
+    });
+
+    safeSet('pause', () => {
+      if (this.remoteHandlers.onPause) {
+        this.remoteHandlers.onPause();
+      } else {
+        this.stop(0.3);
+      }
+    });
+
+    safeSet('stop', () => {
+      if (this.remoteHandlers.onPause) {
+        this.remoteHandlers.onPause();
+      } else {
+        this.stop(0.2);
+      }
+    });
+
+    // Retire les contrôles de saut inutiles pour garder l'écran verrouillé épuré
+    safeSet('seekbackward', null);
+    safeSet('seekforward', null);
+    safeSet('previoustrack', null);
+    safeSet('nexttrack', null);
+  }
+
+  private updateMediaSessionMetadata(sound: Exclude<AmbientSoundType, 'none'>): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const option = AMBIENT_OPTIONS.find((opt) => opt.id === sound);
+    if (!option) return;
+
+    this.bindMediaSessionHandlers();
+
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: option.label,
+          artist: 'FocusFlow · Ambiance',
+          album: 'Concentration Pomodoro',
+          artwork: [
+            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        });
+      }
+    } catch {
+      // Ignore metadata failures on older browsers
+    }
+  }
+
+  private updateMediaSessionState(state: 'none' | 'paused' | 'playing'): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = state;
+      if (state === 'none') {
+        navigator.mediaSession.metadata = null;
+      }
+    } catch {
+      // Ignore unsupported playbackState assignment
+    }
+  }
+
   /**
    * À appeler **de façon synchrone** dans les gestes utilisateur (clic, Espace)
-   * afin de déverrouiller l'AudioContext sur iOS Safari et Chromium.
+   * afin de déverrouiller l'AudioContext et l'élément `<audio>` sur iOS Safari et Chromium.
    */
   unlock(): void {
+    this.bindLifecycleListeners();
+    this.ensureBgAudio();
+    this.setAudioSessionMode('playback');
+
     const ctx = this.ensureContext();
     if (!ctx) return;
     try {
@@ -648,46 +918,18 @@ class AmbientSoundEngine {
     }, Math.ceil((fadeSec + 0.14) * 1000));
   }
 
-  /** Définit le volume global avec lissage pour éviter tout crépitement. */
-  setVolume(volume: number): void {
-    this.volume = clampVolume(volume);
-    if (this.ctx && this.masterGain && this.ctx.state !== 'closed') {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(this.volume * 1.05, now, 0.05);
-    }
-  }
-
-  /** Charge (si besoin) et lance une ambiance réelle avec fondu d'entrée doux. */
-  start(sound: AmbientSoundType): void {
-    if (sound === 'none') {
-      this.stop();
-      return;
-    }
-
-    const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) {
-      this.setStatus('error');
-      return;
-    }
-
-    if (this.active && this.active.type === sound && !this.active.disposed) {
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => undefined);
-      }
-      this.setStatus('playing');
-      return;
-    }
-
-    const token = ++this.startToken;
+  private startSecondaryLayers(
+    sound: Exclude<AmbientSoundType, 'none'>,
+    ctx: AudioContext,
+    token: number,
+    onAllFailed?: () => void
+  ): void {
     const spec = SCENE_SPECS[sound];
 
     if (this.active) {
-      this.disposeGraph(this.active, 0.4);
+      this.disposeGraph(this.active, 0.35);
       this.active = null;
     }
-
-    this.setStatus('loading');
 
     void (async () => {
       try {
@@ -698,7 +940,13 @@ class AmbientSoundEngine {
           ? await Promise.all(spec.overlays.map((ov) => this.loadBuffer(ctx, ov.file)))
           : [];
 
-        if (token !== this.startToken || !this.ctx || !this.masterGain || this.ctx.state === 'closed') {
+        if (
+          token !== this.startToken ||
+          this.desiredSound !== sound ||
+          !this.ctx ||
+          !this.masterGain ||
+          this.ctx.state === 'closed'
+        ) {
           return;
         }
 
@@ -733,6 +981,7 @@ class AmbientSoundEngine {
           spec.overlays.forEach((ov, idx) => {
             const buf = overlayBuffers[idx];
             if (buf) {
+              loadedCount += 1;
               this.startOneShotOverlay(graph, this.ctx!, buf, ov);
             }
           });
@@ -741,31 +990,158 @@ class AmbientSoundEngine {
         if (loadedCount === 0) {
           this.disposeGraph(graph, 0.1);
           this.active = null;
-          this.setStatus('error');
+          onAllFailed?.();
           return;
         }
 
         bus.gain.linearRampToValueAtTime(1.0, this.ctx.currentTime + 0.55);
-        this.setStatus('playing');
       } catch (err) {
-        console.error('[FocusFlow Audio] Impossible de démarrer l’ambiance:', err);
-        if (token === this.startToken) {
-          this.setStatus('error');
-        }
+        console.error('[FocusFlow Audio] Impossible de charger les couches secondaires:', err);
+        onAllFailed?.();
       }
     })();
   }
 
-  /** Coupe le son en cours avec un fondu de sortie doux. */
-  stop(fadeSec = 0.5): void {
-    this.startToken += 1;
-    if (!this.active) {
-      this.setStatus('idle');
+  /** Définit le volume global avec lissage pour éviter tout crépitement. */
+  setVolume(volume: number): void {
+    this.volume = clampVolume(volume);
+    if (this.desiredSound) {
+      this.clearBgFade();
+      this.applyBgVolume(this.getTargetBgVolume(this.desiredSound));
+    }
+    if (this.ctx && this.masterGain && this.ctx.state !== 'closed') {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.volume * 1.05, now, 0.05);
+    }
+  }
+
+  /**
+   * Lance l'ambiance hybride :
+   * 1. Démarre immédiatement l'élément `<audio>` natif (arrière-plan & écran verrouillé).
+   * 2. Configure Media Session & AudioSession (`playback`).
+   * 3. Superpose les couches non répétitives Web Audio API.
+   */
+  start(sound: AmbientSoundType): void {
+    if (sound === 'none') {
+      this.stop();
       return;
     }
-    const prev = this.active;
-    this.active = null;
-    this.disposeGraph(prev, fadeSec);
+
+    this.bindLifecycleListeners();
+    this.setAudioSessionMode('playback');
+
+    const alreadyActiveSame =
+      this.desiredSound === sound &&
+      this.bgAudio &&
+      !this.bgAudio.paused &&
+      this.bgAudioFile === SCENE_SPECS[sound].primary.file;
+
+    if (alreadyActiveSame) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => undefined);
+      }
+      this.setStatus('playing');
+      return;
+    }
+
+    const token = ++this.startToken;
+    this.desiredSound = sound;
+    const spec = SCENE_SPECS[sound];
+
+    this.setStatus('loading');
+    this.updateMediaSessionMetadata(sound);
+
+    let bgStarted = false;
+    let bgFailed = false;
+    let secondaryFailed = false;
+
+    const maybeReportError = () => {
+      if (token !== this.startToken) return;
+      if (!bgStarted && bgFailed && secondaryFailed) {
+        this.setStatus('error');
+      }
+    };
+
+    // 1. Piste principale HTML5 (<audio>) pour persister en arrière-plan / écran verrouillé
+    const audio = this.ensureBgAudio();
+    if (audio) {
+      this.clearBgFade();
+      const targetGain = this.getTargetBgVolume(sound);
+      const needsNewSrc = this.bgAudioFile !== spec.primary.file;
+
+      if (needsNewSrc) {
+        this.bgAudioFile = spec.primary.file;
+        this.bgNeedsRandomSeek = true;
+        audio.src = assetUrl(spec.primary.file);
+      }
+
+      this.applyBgVolume(Math.min(0.01, targetGain));
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            if (token !== this.startToken || this.desiredSound !== sound) {
+              audio.pause();
+              return;
+            }
+            bgStarted = true;
+            this.fadeBgVolume(targetGain, 0.55);
+            this.updateMediaSessionState('playing');
+            this.setStatus('playing');
+          })
+          .catch((err) => {
+            console.warn('[FocusFlow Audio] Lecture <audio> bloquée ou échouée:', err);
+            bgFailed = true;
+            maybeReportError();
+          });
+      } else {
+        bgStarted = true;
+        this.fadeBgVolume(targetGain, 0.55);
+        this.updateMediaSessionState('playing');
+        this.setStatus('playing');
+      }
+    } else {
+      bgFailed = true;
+    }
+
+    // 2. Couches secondaires Web Audio API (variation infinie quand l'app est active)
+    const ctx = this.ensureContext();
+    if (ctx && this.masterGain) {
+      this.startSecondaryLayers(sound, ctx, token, () => {
+        secondaryFailed = true;
+        maybeReportError();
+      });
+    } else {
+      secondaryFailed = true;
+      maybeReportError();
+    }
+  }
+
+  /** Coupe proprement le flux `<audio>` natif, la Media Session et les couches Web Audio. */
+  stop(fadeSec = 0.5): void {
+    this.startToken += 1;
+    this.desiredSound = null;
+
+    if (this.active) {
+      const prev = this.active;
+      this.active = null;
+      this.disposeGraph(prev, fadeSec);
+    }
+
+    const audio = this.bgAudio;
+    if (audio && !audio.paused) {
+      this.fadeBgVolume(0, Math.min(fadeSec, 0.45), () => {
+        if (!this.desiredSound) {
+          audio.pause();
+        }
+      });
+    } else {
+      this.clearBgFade();
+    }
+
+    this.updateMediaSessionState('none');
+    this.setAudioSessionMode('auto');
     this.setStatus('idle');
   }
 }
