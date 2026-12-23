@@ -33,6 +33,14 @@ import {
   getPersistedActiveTaskId,
   usePomodoroTimer,
 } from './hooks/usePomodoroTimer';
+import {
+  AmbientPlaybackStatus,
+  AmbientPreferences,
+  ambientSoundService,
+  AmbientSoundType,
+  readAmbientPreferences,
+  writeAmbientPreferences,
+} from './services/ambientSoundService';
 import { authService, AuthSession } from './services/authService';
 import {
   DEFAULT_SETTINGS,
@@ -88,6 +96,13 @@ export function App() {
   const [activeTaskId, setActiveTaskId] = useState<string | null>(bootstrap.activeTaskId);
   const [isReady, setIsReady] = useState(bootstrap.ready);
   const [statsRefreshTick, setStatsRefreshTick] = useState(0);
+  const [ambientPrefs, setAmbientPrefs] = useState<AmbientPreferences>(() =>
+    readAmbientPreferences()
+  );
+  const [isPreviewingAmbient, setIsPreviewingAmbient] = useState(false);
+  const [ambientStatus, setAmbientStatus] = useState<AmbientPlaybackStatus>(() =>
+    ambientSoundService.getStatus()
+  );
   const loadedIdentityRef = useRef<string | null>(
     bootstrap.session ? bootstrap.session.userId ?? bootstrap.session.email : null
   );
@@ -151,6 +166,9 @@ export function App() {
       if (!mounted) return;
       setAuthSession((prev) => {
         if (!nextSession) {
+          ambientSoundService.stop(0.25);
+          setIsPreviewingAmbient(false);
+          void notificationService.cancelScheduledSessionNotification();
           loadedIdentityRef.current = null;
           settingsSnapshotRef.current = '';
           sessionsSnapshotRef.current = '';
@@ -391,6 +409,88 @@ export function App() {
     Boolean(authSession && isReady)
   );
 
+  const shouldPlayAmbientForFocus = Boolean(
+    authSession && isReady && timer.mode === 'focus' && timer.isRunning
+  );
+
+  useEffect(() => {
+    ambientSoundService.setVolume(ambientPrefs.volume);
+  }, [ambientPrefs.volume]);
+
+  useEffect(() => {
+    if (shouldPlayAmbientForFocus) {
+      setIsPreviewingAmbient(false);
+    }
+  }, [shouldPlayAmbientForFocus]);
+
+  useEffect(() => {
+    if (!authSession) {
+      ambientSoundService.stop(0.25);
+      return;
+    }
+    if (ambientPrefs.sound === 'none') {
+      ambientSoundService.stop(0.45);
+      return;
+    }
+    if (shouldPlayAmbientForFocus || isPreviewingAmbient) {
+      ambientSoundService.start(ambientPrefs.sound);
+    } else {
+      ambientSoundService.stop(0.65);
+    }
+  }, [authSession, ambientPrefs.sound, shouldPlayAmbientForFocus, isPreviewingAmbient]);
+
+  useEffect(() => {
+    return ambientSoundService.subscribeStatus(setAmbientStatus);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      ambientSoundService.stop(0.2);
+    };
+  }, []);
+
+  const handleChangeAmbientSound = useCallback(
+    (sound: AmbientSoundType) => {
+      if (sound !== 'none') {
+        ambientSoundService.unlock();
+      }
+      setAmbientPrefs((prev) => {
+        const next: AmbientPreferences = { ...prev, sound };
+        writeAmbientPreferences(next);
+        return next;
+      });
+      if (sound === 'none') {
+        setIsPreviewingAmbient(false);
+      } else if (!shouldPlayAmbientForFocus) {
+        setIsPreviewingAmbient(true);
+      }
+    },
+    [shouldPlayAmbientForFocus]
+  );
+
+  const handleChangeAmbientVolume = useCallback((volume: number) => {
+    const clamped = Math.max(0, Math.min(1, volume));
+    setAmbientPrefs((prev) => {
+      const next: AmbientPreferences = { ...prev, volume: clamped };
+      writeAmbientPreferences(next);
+      return next;
+    });
+    ambientSoundService.setVolume(clamped);
+  }, []);
+
+  const handleToggleAmbientPreview = useCallback(() => {
+    ambientSoundService.unlock();
+    setIsPreviewingAmbient((prev) => {
+      if (ambientPrefs.sound === 'none') return false;
+      return !prev;
+    });
+  }, [ambientPrefs.sound]);
+
+  const handleTogglePlayPauseWithAudio = useCallback(() => {
+    ambientSoundService.unlock();
+    timer.togglePlayPause();
+  }, [timer]);
+
   useEffect(() => {
     if (!authSession) return;
 
@@ -408,6 +508,7 @@ export function App() {
 
       if (e.code === 'Space') {
         e.preventDefault();
+        ambientSoundService.unlock();
         timer.togglePlayPause();
       } else if (e.key === 'r' || e.key === 'R') {
         if (!e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -433,7 +534,10 @@ export function App() {
 
   const handleLogout = useCallback(async () => {
     setMobileMenuOpen(false);
+    ambientSoundService.stop(0.25);
+    setIsPreviewingAmbient(false);
     loadedIdentityRef.current = null;
+    await notificationService.cancelScheduledSessionNotification();
     await authService.logout();
     setAuthSession(null);
     setTasks([]);
@@ -444,8 +548,11 @@ export function App() {
 
   if (isAuthChecking) {
     return (
-      <div className="flex min-h-screen w-full items-center justify-center bg-[#09070F] text-sm text-[#9892AB]">
-        Chargement de FocusFlow...
+      <div
+        className="flex min-h-screen w-full items-center justify-center text-xs font-medium"
+        style={{ backgroundColor: 'var(--ff-bg)', color: 'var(--ff-text-muted)' }}
+      >
+        Chargement…
       </div>
     );
   }
@@ -461,8 +568,11 @@ export function App() {
 
   if (!isReady) {
     return (
-      <div className="flex min-h-screen w-full items-center justify-center bg-[#09070F] text-sm text-[#9892AB]">
-        Chargement de FocusFlow...
+      <div
+        className="flex min-h-screen w-full items-center justify-center text-xs font-medium"
+        style={{ backgroundColor: 'var(--ff-bg)', color: 'var(--ff-text-muted)' }}
+      >
+        Chargement…
       </div>
     );
   }
@@ -494,10 +604,13 @@ export function App() {
       <main className="relative flex-1 min-w-0 flex flex-col overflow-y-auto overflow-x-hidden">
         <BackgroundWaves
           themeName={settings.theme_name}
-          opacity={activeTab === 'focus' ? 0.58 : 0.25}
+          opacity={activeTab === 'focus' ? 0.6 : 0.35}
         />
 
-        <div className="relative z-10 flex flex-1 flex-col w-full">
+        <div
+          key={activeTab}
+          className="ff-view-enter relative z-10 flex flex-1 flex-col w-full"
+        >
           {activeTab === 'focus' && (
             <FocusView
               mode={timer.mode}
@@ -509,7 +622,7 @@ export function App() {
               themeName={settings.theme_name}
               tasks={tasks}
               activeTaskId={activeTaskId}
-              onTogglePlayPause={timer.togglePlayPause}
+              onTogglePlayPause={handleTogglePlayPauseWithAudio}
               onReset={() => void timer.resetTimer()}
               onSkip={() => void timer.skipSession()}
               onSelectMode={timer.selectMode}
@@ -517,6 +630,13 @@ export function App() {
               onSelectTask={handleSelectTask}
               onCompleteTask={(id) => void handleCompleteTask(id)}
               onAbandonTask={(id) => void handleAbandonTask(id)}
+              ambientSound={ambientPrefs.sound}
+              ambientVolume={ambientPrefs.volume}
+              ambientStatus={ambientStatus}
+              isPreviewingAmbient={isPreviewingAmbient}
+              onChangeAmbientSound={handleChangeAmbientSound}
+              onChangeAmbientVolume={handleChangeAmbientVolume}
+              onToggleAmbientPreview={handleToggleAmbientPreview}
             />
           )}
 

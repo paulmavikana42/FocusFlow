@@ -1,11 +1,13 @@
 /**
  * @file src/components/LoginScreen.tsx
- * @description Écran d'authentification (connexion, création de compte et réinitialisation
- * de mot de passe). Délègue toute opération à `authService` (Supabase ou fallback local).
+ * @description Écran d'authentification compatible sombre/clair, conçu avec des surfaces
+ * neutres, des bordures fines et une hiérarchie typographique épurée.
  */
 import React, { useState } from 'react';
 import { authService, type AuthSession } from '../services/authService';
 import type { ThemeName } from '../services/metricsService';
+import { THEME_PALETTES } from '../utils/themes';
+import { HourglassLogo } from './HourglassLogo';
 
 interface LoginScreenProps {
   onSuccess: (session: AuthSession) => void;
@@ -14,7 +16,11 @@ interface LoginScreenProps {
 
 type AuthMode = 'login' | 'signup';
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({
+  onSuccess,
+  themeName = 'Violet',
+}) => {
+  const palette = THEME_PALETTES[themeName] ?? THEME_PALETTES.Violet;
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -89,142 +95,227 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-[#09070F] text-zinc-100 flex items-center justify-center px-4">
-      <div className="w-full max-w-md rounded-2xl border border-violet-500/20 bg-[#13111C] p-6 sm:p-8 shadow-2xl">
-        <div className="mb-6 text-center">
-          <h1 className="text-2xl font-semibold tracking-tight text-white">
+    <div
+      className="flex min-h-screen w-full items-center justify-center px-4 py-8 sm:py-10"
+      style={{ backgroundColor: 'var(--ff-bg)', color: 'var(--ff-text)' }}
+    >
+      <div className="ff-view-enter w-full max-w-[392px]">
+        <div className="mb-7 flex flex-col items-center text-center">
+          <div
+            className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border"
+            style={{
+              backgroundColor: 'var(--ff-card)',
+              borderColor: 'var(--ff-border-strong)',
+              boxShadow: 'var(--ff-shadow-card)',
+            }}
+          >
+            <HourglassLogo size={22} themeName={themeName} />
+          </div>
+          <h1
+            className="text-xl font-semibold tracking-tight"
+            style={{ color: 'var(--ff-text)' }}
+          >
             FocusFlow
           </h1>
-          <p className="mt-1 text-sm text-[#9892AB]">
+          <p
+            className="mt-1 text-sm"
+            style={{ color: 'var(--ff-text-muted)' }}
+          >
             {mode === 'login'
-              ? 'Connectez-vous pour retrouver vos sessions et tâches'
-              : 'Créez votre compte pour sauvegarder votre progression'}
+              ? 'Connectez-vous pour retrouver vos sessions.'
+              : 'Créez un compte pour synchroniser votre progression.'}
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-zinc-900/90 p-1 mb-6 border border-zinc-800">
-          <button
-            type="button"
-            onClick={() => switchMode('login')}
-            className={`py-2 text-sm font-medium rounded-lg transition ${
-              mode === 'login'
-                ? 'bg-violet-600 text-white shadow'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
+        <div
+          className="rounded-xl border p-6"
+          style={{
+            backgroundColor: 'var(--ff-card)',
+            borderColor: 'var(--ff-border)',
+            boxShadow: 'var(--ff-shadow-card)',
+          }}
+        >
+          <div
+            className="mb-5 grid grid-cols-2 gap-1 rounded-lg border p-1"
+            style={{
+              backgroundColor: 'var(--ff-input)',
+              borderColor: 'var(--ff-border)',
+            }}
           >
-            Se connecter
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('signup')}
-            className={`py-2 text-sm font-medium rounded-lg transition ${
-              mode === 'signup'
-                ? 'bg-violet-600 text-white shadow'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Créer un compte
-          </button>
-        </div>
-
-        {errorMessage && (
-          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-            {errorMessage}
-          </div>
-        )}
-
-        {infoMessage && (
-          <div className="mb-4 rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-sm text-violet-200">
-            {infoMessage}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label
-              htmlFor="auth-email"
-              className="block text-sm font-medium text-zinc-300 mb-1.5"
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className="rounded-md py-1.5 text-xs font-medium whitespace-nowrap transition-all duration-150"
+              style={
+                mode === 'login'
+                  ? {
+                      backgroundColor: 'var(--ff-elevated)',
+                      color: 'var(--ff-text)',
+                      boxShadow: 'var(--ff-shadow-segment)',
+                    }
+                  : { color: 'var(--ff-text-muted)' }
+              }
             >
-              Adresse e-mail
-            </label>
-            <input
-              id="auth-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="nom@exemple.com"
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-            />
+              Se connecter
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('signup')}
+              className="rounded-md py-1.5 text-xs font-medium whitespace-nowrap transition-all duration-150"
+              style={
+                mode === 'signup'
+                  ? {
+                      backgroundColor: 'var(--ff-elevated)',
+                      color: 'var(--ff-text)',
+                      boxShadow: 'var(--ff-shadow-segment)',
+                    }
+                  : { color: 'var(--ff-text-muted)' }
+              }
+            >
+              Créer un compte
+            </button>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label
-                htmlFor="auth-password"
-                className="block text-sm font-medium text-zinc-300"
-              >
-                Mot de passe
-              </label>
-              {mode === 'login' && (
-                <button
-                  type="button"
-                  onClick={handleResetPassword}
-                  disabled={resetLoading}
-                  className="text-xs text-violet-400 hover:text-violet-300 disabled:opacity-50"
-                >
-                  {resetLoading ? 'Envoi...' : 'Mot de passe oublié ?'}
-                </button>
-              )}
-            </div>
-            <input
-              id="auth-password"
-              type="password"
-              required
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-            />
-          </div>
-
-          {mode === 'signup' && (
-            <div>
-              <label
-                htmlFor="auth-confirm-password"
-                className="block text-sm font-medium text-zinc-300 mb-1.5"
-              >
-                Confirmer le mot de passe
-              </label>
-              <input
-                id="auth-confirm-password"
-                type="password"
-                required
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-              />
+          {errorMessage && (
+            <div
+              role="alert"
+              className="ff-popover-enter mb-4 rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed"
+              style={{
+                backgroundColor: 'var(--ff-danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--ff-danger) 30%, transparent)',
+                color: 'var(--ff-danger)',
+              }}
+            >
+              {errorMessage}
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="mt-2 w-full rounded-xl bg-violet-600 py-2.5 text-sm font-medium text-white hover:bg-violet-500 transition disabled:opacity-50"
-          >
-            {loading
-              ? mode === 'login'
-                ? 'Connexion...'
-                : 'Création du compte...'
-              : mode === 'login'
-              ? 'Se connecter'
-              : 'Créer mon compte'}
-          </button>
-        </form>
+          {infoMessage && (
+            <div
+              role="status"
+              className="ff-popover-enter mb-4 rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed"
+              style={{
+                backgroundColor: 'var(--ff-accent-soft)',
+                borderColor: 'var(--ff-accent-border)',
+                color: 'var(--ff-text)',
+              }}
+            >
+              {infoMessage}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="auth-email"
+                className="mb-1.5 block text-xs font-medium"
+                style={{ color: 'var(--ff-text-secondary)' }}
+              >
+                Adresse e-mail
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="nom@exemple.com"
+                className="w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors"
+                style={{
+                  backgroundColor: 'var(--ff-input)',
+                  borderColor: 'var(--ff-border-strong)',
+                  color: 'var(--ff-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="auth-password"
+                  className="block text-xs font-medium"
+                  style={{ color: 'var(--ff-text-secondary)' }}
+                >
+                  Mot de passe
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={handleResetPassword}
+                    disabled={resetLoading}
+                    className="text-xs font-medium transition-opacity hover:opacity-80 disabled:opacity-50"
+                    style={{ color: 'var(--ff-accent-light)' }}
+                  >
+                    {resetLoading ? 'Envoi...' : 'Mot de passe oublié ?'}
+                  </button>
+                )}
+              </div>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={mode === 'signup' ? 6 : undefined}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors"
+                style={{
+                  backgroundColor: 'var(--ff-input)',
+                  borderColor: 'var(--ff-border-strong)',
+                  color: 'var(--ff-text)',
+                }}
+              />
+            </div>
+
+            {mode === 'signup' && (
+              <div>
+                <label
+                  htmlFor="auth-confirm-password"
+                  className="mb-1.5 block text-xs font-medium"
+                  style={{ color: 'var(--ff-text-secondary)' }}
+                >
+                  Confirmer le mot de passe
+                </label>
+                <input
+                  id="auth-confirm-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors"
+                  style={{
+                    backgroundColor: 'var(--ff-input)',
+                    borderColor: 'var(--ff-border-strong)',
+                    color: 'var(--ff-text)',
+                  }}
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="ff-press mt-1 w-full rounded-lg py-2.5 text-sm font-medium text-white hover:brightness-105 disabled:opacity-50"
+              style={{
+                backgroundColor: palette.accent,
+                boxShadow: 'var(--ff-btn-shadow)',
+              }}
+            >
+              {loading
+                ? mode === 'login'
+                  ? 'Connexion...'
+                  : 'Création du compte...'
+                : mode === 'login'
+                ? 'Se connecter'
+                : 'Créer mon compte'}
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );

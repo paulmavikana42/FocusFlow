@@ -44,26 +44,53 @@ async function cancelTriggeredNotification(tag) {
   }
 }
 
+/** Vérifie qu'une icône de notification est un chemin relatif same-origin sûr. */
+function sanitizeIconPath(value) {
+  if (typeof value !== 'string') return '/pwa-192x192.png';
+  const trimmed = value.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+    return trimmed;
+  }
+  return '/pwa-192x192.png';
+}
+
+function sanitizeTag(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().slice(0, 120);
+  return /^[a-zA-Z0-9._:-]+$/.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeText(value, maxLen) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
 
   if (data.type === 'SCHEDULE_TIMER_NOTIFICATION') {
-    const payload = data.payload || {};
-    const { tag, fireAt, title, body, icon, badge } = payload;
-    if (!tag || typeof fireAt !== 'number' || !title) return;
+    const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+    const tag = sanitizeTag(payload.tag);
+    const title = sanitizeText(payload.title, 120);
+    const body = sanitizeText(payload.body, 300);
+    const fireAt = payload.fireAt;
+    if (!tag || typeof fireAt !== 'number' || !Number.isFinite(fireAt) || !title) return;
+
+    const maxFutureMs = 24 * 60 * 60 * 1000;
+    const boundedFireAt = Math.min(Date.now() + maxFutureMs, fireAt);
 
     clearScheduledTimer();
 
     const notifOptions = {
-      body: body || '',
-      icon: icon || '/pwa-192x192.png',
-      badge: badge || '/pwa-192x192.png',
+      body,
+      icon: sanitizeIconPath(payload.icon),
+      badge: sanitizeIconPath(payload.badge),
       tag,
     };
 
     const scheduleFallbackTimeout = () => {
-      const delay = Math.max(0, fireAt - Date.now());
+      const delay = Math.max(0, boundedFireAt - Date.now());
       const timerId = setTimeout(() => {
         scheduledTimers.delete(tag);
         void self.registration
@@ -80,7 +107,7 @@ self.addEventListener('message', (event) => {
           try {
             await self.registration.showNotification(title, {
               ...notifOptions,
-              showTrigger: new self.TimestampTrigger(fireAt),
+              showTrigger: new self.TimestampTrigger(boundedFireAt),
             });
           } catch {
             scheduleFallbackTimeout();
@@ -95,7 +122,10 @@ self.addEventListener('message', (event) => {
   }
 
   if (data.type === 'CANCEL_TIMER_NOTIFICATION') {
-    const tag = data.payload && data.payload.tag ? data.payload.tag : undefined;
+    const tag =
+      data.payload && typeof data.payload === 'object'
+        ? sanitizeTag(data.payload.tag) || undefined
+        : undefined;
     clearScheduledTimer(tag);
     event.waitUntil(cancelTriggeredNotification(tag));
   }

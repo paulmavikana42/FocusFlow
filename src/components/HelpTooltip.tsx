@@ -1,9 +1,8 @@
 /**
  * @file src/components/HelpTooltip.tsx
- * @description Infobulle contextuelle (`?`) rendue via `createPortal` dans `document.body`
- * pour éviter tout découpage (`overflow: hidden`) dans les cartes parentes.
+ * @description Infobulle contextuelle (`?`) rendue via `createPortal` dans `document.body`.
  * Supporte le survol souris, l'épinglage au clic/touch, la fermeture via `Escape`/clic extérieur
- * et le repositionnement automatique dans les bornes du viewport.
+ * et s'adapte proprement aux modes sombre et clair.
  */
 import React, {
   useCallback,
@@ -25,6 +24,8 @@ interface TooltipPosition {
   top: number;
   left: number;
   width: number;
+  placement: 'top' | 'bottom';
+  originX: number;
 }
 
 export const HelpTooltip: React.FC<HelpTooltipProps> = ({
@@ -59,19 +60,37 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({
     }
 
     const left = Math.max(margin, Math.min(idealLeft, vw - width - margin));
-    const measuredHeight = tooltipRef.current?.offsetHeight ?? 130;
+    const measuredHeight = tooltipRef.current?.offsetHeight ?? 116;
 
+    const spaceAbove = rect.top - margin - gap;
+    const spaceBelow = vh - rect.bottom - margin - gap;
+
+    let placement: 'top' | 'bottom' = 'top';
     let top = rect.top - measuredHeight - gap;
-    if (top < margin) {
-      const belowTop = rect.bottom + gap;
-      if (belowTop + measuredHeight <= vh - margin) {
-        top = belowTop;
-      } else {
-        top = Math.max(margin, vh - measuredHeight - margin);
-      }
+
+    if (spaceAbove < measuredHeight && spaceBelow > spaceAbove) {
+      placement = 'bottom';
+      top = rect.bottom + gap;
     }
 
-    setCoords({ top, left, width });
+    top = Math.max(margin, Math.min(top, vh - measuredHeight - margin));
+
+    const triggerCenterX = rect.left + rect.width / 2;
+    const originX = Math.max(16, Math.min(width - 16, triggerCenterX - left));
+
+    setCoords((prev) => {
+      if (
+        prev &&
+        Math.abs(prev.top - top) < 0.5 &&
+        Math.abs(prev.left - left) < 0.5 &&
+        Math.abs(prev.width - width) < 0.5 &&
+        prev.placement === placement &&
+        Math.abs(prev.originX - originX) < 0.5
+      ) {
+        return prev;
+      }
+      return { top, left, width, placement, originX };
+    });
   }, [align]);
 
   useLayoutEffect(() => {
@@ -84,6 +103,13 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({
 
   useEffect(() => {
     if (!open) return;
+
+    const rafId = window.requestAnimationFrame(() => updatePosition());
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && tooltipRef.current) {
+      resizeObserver = new ResizeObserver(() => updatePosition());
+      resizeObserver.observe(tooltipRef.current);
+    }
 
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
@@ -104,20 +130,18 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({
       }
     };
 
-    const handleReposition = () => {
-      updatePosition();
-    };
-
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('resize', handleReposition);
-    window.addEventListener('scroll', handleReposition, true);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
 
     return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('resize', handleReposition);
-      window.removeEventListener('scroll', handleReposition, true);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
     };
   }, [open, updatePosition]);
 
@@ -149,11 +173,11 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({
             return next;
           });
         }}
-        className="relative flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition hover:border-violet-400/60 hover:text-violet-300 focus-visible:outline-2 focus-visible:outline-violet-400 before:absolute before:-inset-2 before:content-['']"
+        className="ff-press relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold leading-none hover:border-[var(--ff-border-strong)] hover:text-[var(--ff-text)] before:absolute before:-inset-2 before:content-['']"
         style={{
-          backgroundColor: open ? 'rgba(124, 58, 237, 0.22)' : 'var(--ff-subtle-surface)',
-          borderColor: open ? 'rgba(139, 92, 246, 0.55)' : 'var(--ff-border)',
-          color: open ? '#C4B5FD' : 'var(--ff-text-muted)',
+          backgroundColor: open ? 'var(--ff-elevated)' : 'transparent',
+          borderColor: open ? 'var(--ff-border-strong)' : 'var(--ff-border)',
+          color: open ? 'var(--ff-text)' : 'var(--ff-text-muted)',
         }}
       >
         ?
@@ -177,15 +201,22 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({
                 setOpen(false);
               }
             }}
-            className="fixed z-50 rounded-xl border p-3 text-left text-xs leading-relaxed shadow-2xl backdrop-blur-xl"
+            className={`fixed z-50 max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl border p-3 text-left text-xs leading-relaxed ${
+              coords ? 'ff-popover-enter' : ''
+            }`}
             style={{
               top: coords ? `${coords.top}px` : '-9999px',
               left: coords ? `${coords.left}px` : '-9999px',
-              width: coords ? `${coords.width}px` : '260px',
+              width: coords ? `${coords.width}px` : '268px',
               visibility: coords ? 'visible' : 'hidden',
+              transformOrigin: coords
+                ? `${coords.originX}px ${coords.placement === 'top' ? 'bottom' : 'top'}`
+                : 'center bottom',
               backgroundColor: 'var(--ff-tooltip-bg)',
-              borderColor: 'rgba(139, 92, 246, 0.35)',
+              borderColor: 'var(--ff-border-strong)',
               color: 'var(--ff-tooltip-text)',
+              boxShadow: 'var(--ff-shadow-popover)',
+              ['--ff-pop-y' as string]: coords?.placement === 'top' ? '5px' : '-5px',
             }}
           >
             {children}

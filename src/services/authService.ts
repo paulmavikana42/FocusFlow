@@ -9,12 +9,39 @@
  *   conserve la session mise en cache (`focusflow_auth_session_v1`) pour ne jamais déconnecter
  *   brutalement l'utilisateur hors-ligne. Seul un `SIGNED_OUT` explicite ou `logout()` purge la session.
  * - Déduplique les rafraîchissements JWT concurrents via `inFlightSessionRefresh`.
- * - Nettoie le cache des analyses IA (`focusflow_ai_insights_v1`) à la déconnexion.
+ * - Nettoie l'ensemble des données locales liées au compte (tâches, sessions, réglages,
+ *   file de synchro, état du minuteur, tags de notifications et cache IA) uniquement lors
+ *   d'une déconnexion explicite (`logout()` ou `SIGNED_OUT`) afin d'éviter toute fuite entre comptes.
  */
 import type { Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
 const AUTH_STORAGE_KEY = 'focusflow_auth_session_v1';
+const USER_SCOPED_STORAGE_KEYS = [
+  'focusflow_tasks_v1',
+  'focusflow_sessions_v1',
+  'focusflow_settings_v1',
+  'focusflow_sync_queue_v1',
+  'focusflow_timer_state_v1',
+  'focusflow_fired_notif_tags_v1',
+  'focusflow_ai_insights_v1',
+] as const;
+
+function clearUserDataOnExplicitLogout(): void {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+  for (const key of USER_SCOPED_STORAGE_KEYS) {
+    localStorage.removeItem(key);
+  }
+}
+
+function getSafeRedirectUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const { protocol, origin } = window.location;
+  if (protocol === 'http:' || protocol === 'https:') {
+    return `${origin}/`;
+  }
+  return undefined;
+}
 
 /** Représentation locale minimaliste d'une session utilisateur authentifiée. */
 export interface AuthSession {
@@ -227,12 +254,11 @@ export const authService = {
         throw new Error('Le mot de passe doit contenir au moins 6 caractères.');
       }
 
+      const redirectUrl = getSafeRedirectUrl();
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
-        options: {
-          emailRedirectTo: `${window.location.origin}/`,
-        },
+        ...(redirectUrl ? { options: { emailRedirectTo: redirectUrl } } : {}),
       });
 
       if (error) {
@@ -268,19 +294,20 @@ export const authService = {
     }
 
     if (isSupabaseConfigured && supabase) {
-      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: `${window.location.origin}/`,
-      });
+      const redirectUrl = getSafeRedirectUrl();
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        cleanEmail,
+        redirectUrl ? { redirectTo: redirectUrl } : undefined
+      );
       if (error) {
         throw new Error(error.message);
       }
     }
   },
 
-  /** Déconnecte l'utilisateur, purge le cache d'auth et le cache des analyses IA. */
+  /** Déconnecte l'utilisateur et purge l'ensemble des données locales liées au compte. */
   async logout(): Promise<void> {
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-    localStorage.removeItem('focusflow_ai_insights_v1');
+    clearUserDataOnExplicitLogout();
     if (isSupabaseConfigured && supabase) {
       try {
         await supabase.auth.signOut();
@@ -301,8 +328,7 @@ export const authService = {
 
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
-        localStorage.removeItem('focusflow_ai_insights_v1');
+        clearUserDataOnExplicitLogout();
         callback(null);
         return;
       }

@@ -133,6 +133,66 @@ const TASKS_STORAGE_KEY = 'focusflow_tasks_v1';
 const SYNC_QUEUE_STORAGE_KEY = 'focusflow_sync_queue_v1';
 const AI_INSIGHTS_STORAGE_KEY = 'focusflow_ai_insights_v1';
 
+const ALLOWED_THEMES: readonly ThemeName[] = ['Violet', 'Nuit Émeraude', 'Bleu Abysse'];
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function sanitizeSettings(raw: Partial<UserSettings> | null | undefined): UserSettings {
+  const theme =
+    raw && typeof raw.theme_name === 'string' && (ALLOWED_THEMES as readonly string[]).includes(raw.theme_name)
+      ? (raw.theme_name as ThemeName)
+      : DEFAULT_SETTINGS.theme_name;
+
+  return {
+    focus_minutes: clampInt(raw?.focus_minutes, 5, 90, DEFAULT_SETTINGS.focus_minutes),
+    short_break_minutes: clampInt(
+      raw?.short_break_minutes,
+      1,
+      30,
+      DEFAULT_SETTINGS.short_break_minutes
+    ),
+    long_break_minutes: clampInt(
+      raw?.long_break_minutes,
+      5,
+      60,
+      DEFAULT_SETTINGS.long_break_minutes
+    ),
+    daily_goal_sessions: clampInt(
+      raw?.daily_goal_sessions,
+      1,
+      20,
+      DEFAULT_SETTINGS.daily_goal_sessions
+    ),
+    sound_enabled:
+      typeof raw?.sound_enabled === 'boolean' ? raw.sound_enabled : DEFAULT_SETTINGS.sound_enabled,
+    dark_mode:
+      typeof raw?.dark_mode === 'boolean' ? raw.dark_mode : DEFAULT_SETTINGS.dark_mode,
+    theme_name: theme,
+  };
+}
+
+function validateApiBaseUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const isLocalDev =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]');
+    if (parsed.protocol !== 'https:' && !isLocalDev) {
+      return null;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
 export const DEFAULT_SETTINGS: UserSettings = {
   focus_minutes: 25,
   short_break_minutes: 5,
@@ -404,7 +464,7 @@ function readLocalSettings(): UserSettings {
   if (!raw) return { ...DEFAULT_SETTINGS };
   try {
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    return sanitizeSettings(parsed);
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -1306,15 +1366,7 @@ export const metricsService = {
         }
 
         if (!error && data) {
-          const merged: UserSettings = {
-            focus_minutes: data.focus_minutes,
-            short_break_minutes: data.short_break_minutes,
-            long_break_minutes: data.long_break_minutes,
-            daily_goal_sessions: data.daily_goal_sessions,
-            sound_enabled: data.sound_enabled,
-            dark_mode: data.dark_mode,
-            theme_name: (data.theme_name as ThemeName) || DEFAULT_SETTINGS.theme_name,
-          };
+          const merged = sanitizeSettings(data as Partial<UserSettings>);
           writeLocalSettings(merged);
           return merged;
         }
@@ -1348,7 +1400,7 @@ export const metricsService = {
 
   async updateSettings(partial: Partial<UserSettings>): Promise<UserSettings> {
     const current = readLocalSettings();
-    const updated: UserSettings = { ...current, ...partial };
+    const updated = sanitizeSettings({ ...current, ...partial });
     writeLocalSettings(updated);
 
     const client = supabase;
@@ -1587,11 +1639,11 @@ export const metricsService = {
   },
 
   async createTask(title: string, estimatedPomodoros = 1): Promise<Task> {
-    const trimmed = title.trim();
+    const trimmed = title.trim().slice(0, 80);
     const newTask: Task = {
       id: generateId(),
       title: trimmed || 'Nouvelle tâche',
-      estimated_pomodoros: Math.max(1, Math.min(99, Math.round(estimatedPomodoros))),
+      estimated_pomodoros: clampInt(estimatedPomodoros, 1, 99, 1),
       completed_pomodoros: 0,
       status: 'pending',
       created_at: new Date().toISOString(),
@@ -1865,7 +1917,7 @@ export const metricsService = {
       return localInsights;
     }
 
-    const configuredBase = (
+    const rawBase = (
       import.meta.env.VITE_API_BASE_URL as string | undefined
     )
       ?.trim()
@@ -1874,14 +1926,24 @@ export const metricsService = {
       typeof window !== 'undefined' &&
       (window.location.protocol === 'app:' || window.location.protocol === 'file:');
 
-    if (isDesktopProtocol && !configuredBase) {
+    if (isDesktopProtocol && !rawBase) {
       throw new Error(
         'Le Coach IA Gemini nécessite VITE_API_BASE_URL pour fonctionner depuis l’application Windows.'
       );
     }
 
-    const endpoint = configuredBase
-      ? `${configuredBase}/api/ai-insights`
+    let validatedBase: string | null = null;
+    if (rawBase) {
+      validatedBase = validateApiBaseUrl(rawBase);
+      if (!validatedBase) {
+        throw new Error(
+          'VITE_API_BASE_URL doit utiliser HTTPS (ou HTTP sur localhost en développement).'
+        );
+      }
+    }
+
+    const endpoint = validatedBase
+      ? `${validatedBase}/api/ai-insights`
       : '/api/ai-insights';
 
     try {

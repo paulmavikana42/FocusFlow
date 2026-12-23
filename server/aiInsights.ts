@@ -98,12 +98,106 @@ function stripMarkdownFences(text: string): string {
   return fencedMatch ? fencedMatch[1].trim() : trimmed;
 }
 
+const PEAK_HOUR_WINDOW_RE = /^\d{2}h–\d{2}h$/;
+
+function clampFinite(value: unknown, min: number, max: number, fallback = 0, decimals = 0): number | null {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const clamped = Math.min(max, Math.max(min, value));
+  if (decimals === 0) return Math.round(clamped);
+  const factor = 10 ** decimals;
+  return Math.round(clamped * factor) / factor;
+}
+
+/**
+ * Valide et reconstruit un objet strictement typé contenant uniquement les 16 métriques
+ * numériques autorisées (bloque toute injection de propriétés arbitraires dans le prompt Gemini).
+ */
+function sanitizeAnalyticsSummary(raw: unknown): AnalyticsSummaryPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+
+  if (typeof src.totalFocusSessions !== 'number' || !Number.isFinite(src.totalFocusSessions)) {
+    return null;
+  }
+
+  const totalFocusSessions = clampFinite(src.totalFocusSessions, 0, 1_000_000);
+  const completedFocusSessions = clampFinite(src.completedFocusSessions, 0, 1_000_000);
+  const skippedOrResetSessions = clampFinite(src.skippedOrResetSessions, 0, 1_000_000);
+  const successRatePercent = clampFinite(src.successRatePercent, 0, 100);
+  const totalFocusHours = clampFinite(src.totalFocusHours, 0, 100_000, 0, 1);
+  const currentStreakDays = clampFinite(src.currentStreakDays, 0, 10_000);
+  const activeDaysLast14 = clampFinite(src.activeDaysLast14, 0, 14);
+  const completedTasksCount = clampFinite(src.completedTasksCount, 0, 1_000_000);
+  const abandonedTasksCount = clampFinite(src.abandonedTasksCount, 0, 1_000_000);
+  const pendingTasksCount = clampFinite(src.pendingTasksCount, 0, 1_000_000);
+  const taskCompletionRatePercent = clampFinite(src.taskCompletionRatePercent, 0, 100);
+  const estimatedVsCompletedRatio = clampFinite(src.estimatedVsCompletedRatio, 0, 100, 1, 2);
+  const avgEstimatedCompleted = clampFinite(src.avgEstimatedCompleted, 0, 999, 0, 1);
+  const avgActualCompleted = clampFinite(src.avgActualCompleted, 0, 999, 0, 1);
+  const avgEstimatedAbandoned = clampFinite(src.avgEstimatedAbandoned, 0, 999, 0, 1);
+
+  if (
+    totalFocusSessions === null ||
+    completedFocusSessions === null ||
+    skippedOrResetSessions === null ||
+    successRatePercent === null ||
+    totalFocusHours === null ||
+    currentStreakDays === null ||
+    activeDaysLast14 === null ||
+    completedTasksCount === null ||
+    abandonedTasksCount === null ||
+    pendingTasksCount === null ||
+    taskCompletionRatePercent === null ||
+    estimatedVsCompletedRatio === null ||
+    avgEstimatedCompleted === null ||
+    avgActualCompleted === null ||
+    avgEstimatedAbandoned === null
+  ) {
+    return null;
+  }
+
+  const rawWindow = typeof src.peakHourWindow === 'string' ? src.peakHourWindow.trim() : '';
+  const peakHourWindow = PEAK_HOUR_WINDOW_RE.test(rawWindow) ? rawWindow : '10h–12h';
+
+  return {
+    totalFocusSessions,
+    completedFocusSessions,
+    skippedOrResetSessions,
+    successRatePercent,
+    totalFocusHours,
+    currentStreakDays,
+    activeDaysLast14,
+    peakHourWindow,
+    completedTasksCount,
+    abandonedTasksCount,
+    pendingTasksCount,
+    taskCompletionRatePercent,
+    estimatedVsCompletedRatio,
+    avgEstimatedCompleted,
+    avgActualCompleted,
+    avgEstimatedAbandoned,
+  };
+}
+
+/** Mappe les erreurs amont Gemini vers un message utilisateur sûr sans fuite technique. */
+function formatSafeGeminiError(error: unknown): string {
+  const raw = error instanceof Error ? error.message.toLowerCase() : '';
+  if (raw.includes('quota') || raw.includes('resource_exhausted') || raw.includes('429')) {
+    return 'Quota Gemini temporairement atteint. Réessayez dans quelques instants.';
+  }
+  if (raw.includes('api key') || raw.includes('unauthenticated') || raw.includes('401') || raw.includes('403')) {
+    return 'Clé API Gemini invalide ou non autorisée côté serveur.';
+  }
+  return 'Le service d’analyse Gemini est momentanément indisponible.';
+}
+
 /**
  * Traite une requête analytique du Coach IA et appelle Gemini.
  *
  * Codes HTTP retournés :
  * - `200` : JSON structuré `AiInsightsResult` prêt à afficher.
- * - `400` : corps JSON invalide (`totalFocusSessions` manquant ou non numérique).
+ * - `400` : corps JSON invalide ou champs hors bornes.
  * - `503` : `GEMINI_API_KEY` non configurée côté serveur.
  * - `502` : réponse vide/incomplète ou erreur amont de l'API Gemini.
  */
@@ -121,8 +215,8 @@ export async function handleAiInsightsRequest(
     };
   }
 
-  const summary = rawBody as Partial<AnalyticsSummaryPayload> | undefined;
-  if (!summary || typeof summary.totalFocusSessions !== 'number') {
+  const summary = sanitizeAnalyticsSummary(rawBody);
+  if (!summary) {
     return {
       status: 400,
       body: { error: 'Données analytiques invalides.' },
@@ -226,13 +320,10 @@ export async function handleAiInsightsRequest(
       },
     };
   } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : 'Erreur lors de l’analyse Gemini.';
+    console.error('[server/aiInsights] Upstream error:', error);
     return {
       status: 502,
-      body: { error: message },
+      body: { error: formatSafeGeminiError(error) },
     };
   }
 }

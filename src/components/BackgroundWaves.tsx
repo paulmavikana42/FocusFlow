@@ -1,8 +1,8 @@
 /**
  * @file src/components/BackgroundWaves.tsx
- * @description Arrière-plan décoratif SVG + halos radiaux multi-paliers dynamiquement
- * teintés par `THEME_PALETTES`. Utilise `hexToRgba()` sans `filter: blur()` pour garantir
- * un rendu lisse sans artefacts de banding ni coût GPU excessif.
+ * @description Fond architectural sobre : trame de points ultra-discrète (masquée radialement)
+ * et légère vignette supérieure neutre teintée à très faible opacité par le thème actif.
+ * Remplace les halos/vagues saturés pour un rendu de logiciel de bureau épuré.
  */
 import React from 'react';
 import { ThemeName } from '../services/metricsService';
@@ -18,82 +18,37 @@ export const BackgroundWaves: React.FC<BackgroundWavesProps> = ({
   opacity = 0.55,
 }) => {
   const palette = THEME_PALETTES[themeName] ?? THEME_PALETTES.Violet;
-  const g1Id = `ff-wave-g1-${themeName.replace(/\s+/g, '')}`;
-  const g2Id = `ff-wave-g2-${themeName.replace(/\s+/g, '')}`;
-
-  const topRightGlow = `radial-gradient(circle at center, ${hexToRgba(
-    palette.accent,
-    0.16
-  )} 0%, ${hexToRgba(palette.accent, 0.1)} 24%, ${hexToRgba(
-    palette.accent,
-    0.045
-  )} 48%, ${hexToRgba(palette.accent, 0.014)} 68%, ${hexToRgba(
-    palette.accent,
-    0
-  )} 84%)`;
-
-  const bottomLeftGlow = `radial-gradient(circle at center, ${hexToRgba(
-    palette.wave1,
-    0.18
-  )} 0%, ${hexToRgba(palette.wave1, 0.11)} 24%, ${hexToRgba(
-    palette.wave1,
-    0.045
-  )} 48%, ${hexToRgba(palette.wave1, 0.012)} 68%, ${hexToRgba(
-    palette.wave1,
-    0
-  )} 84%)`;
+  const ambientStrength = Math.min(0.055, Math.max(0.02, opacity * 0.08));
 
   return (
     <div
       className="pointer-events-none absolute inset-0 overflow-hidden select-none"
       aria-hidden="true"
     >
+      {/* Whisper-quiet top ambient wash */}
       <div
-        className="absolute -right-40 top-[10%] h-[680px] w-[680px] rounded-full"
-        style={{ background: topRightGlow }}
-      />
-      <div
-        className="absolute -left-36 -bottom-24 h-[580px] w-[580px] rounded-full"
-        style={{ background: bottomLeftGlow }}
+        className="absolute inset-x-0 top-0 h-[420px]"
+        style={{
+          background: `radial-gradient(60% 100% at 50% 0%, ${hexToRgba(
+            palette.accent,
+            ambientStrength
+          )} 0%, ${hexToRgba(palette.accent, 0)} 100%)`,
+        }}
       />
 
-      <svg
-        viewBox="0 0 1440 720"
-        preserveAspectRatio="none"
-        shapeRendering="geometricPrecision"
-        className="absolute inset-0 h-full w-full"
-        style={{ opacity }}
-      >
-        <defs>
-          <linearGradient id={g1Id} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor={palette.wave1} stopOpacity="0.1" />
-            <stop offset="35%" stopColor={palette.wave2} stopOpacity="0.2" />
-            <stop offset="70%" stopColor={palette.wave2} stopOpacity="0.18" />
-            <stop offset="100%" stopColor={palette.wave1} stopOpacity="0.06" />
-          </linearGradient>
-          <linearGradient id={g2Id} x1="100%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor={palette.accentLight} stopOpacity="0.18" />
-            <stop offset="45%" stopColor={palette.wave2} stopOpacity="0.1" />
-            <stop offset="100%" stopColor={palette.wave1} stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
-
-        <path
-          d="M0,470 C240,390 420,560 720,460 C1020,360 1200,250 1440,310 L1440,720 L0,720 Z"
-          fill={`url(#${g1Id})`}
-        />
-        <path
-          d="M0,560 C300,630 560,440 880,490 C1140,530 1300,420 1440,380 L1440,720 L0,720 Z"
-          fill={`url(#${g2Id})`}
-        />
-        <path
-          d="M0,420 C360,340 620,520 960,410 C1180,340 1320,260 1440,280"
-          fill="none"
-          stroke={palette.accentLight}
-          strokeOpacity="0.14"
-          strokeWidth="1.5"
-        />
-      </svg>
+      {/* Precision subtle dot grid faded at edges */}
+      <div
+        className="absolute inset-0"
+        style={{
+          backgroundImage: 'radial-gradient(var(--ff-border) 1px, transparent 1px)',
+          backgroundSize: '28px 28px',
+          opacity: opacity > 0.35 ? 0.45 : 0.25,
+          maskImage:
+            'radial-gradient(ellipse 75% 65% at 50% 35%, black 20%, transparent 100%)',
+          WebkitMaskImage:
+            'radial-gradient(ellipse 75% 65% at 50% 35%, black 20%, transparent 100%)',
+        }}
+      />
     </div>
   );
 };

@@ -24,3 +24,8 @@ contextBridge.exposeInMainWorld('focusflowDesktop', {
     ipcRenderer.send('focusflow:cancel-notification', { tag });
   },
 });
+
+// Relaie le signal de réveil système depuis le processus principal sans executeJavaScript
+ipcRenderer.on('focusflow:wake', () => {
+  window.dispatchEvent(new Event('focusflow:wake'));
+});

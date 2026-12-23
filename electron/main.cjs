@@ -100,27 +100,79 @@ function clearDesktopNotificationTimer(tag) {
   }
 }
 
+/** Nettoie et borne une chaîne IPC destinée à une notification système. */
+function sanitizeNotificationText(value, maxLen) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+/** Valide le format d'un tag de notification transmis via IPC. */
+function sanitizeNotificationTag(value) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().slice(0, 120);
+  return /^[a-zA-Z0-9._:-]+$/.test(trimmed) ? trimmed : undefined;
+}
+
 /**
- * Résout une URL `app://focusflow/...` vers un fichier sûr dans `dist/`.
- * Protège contre le path traversal et retombe sur `index.html` pour les routes SPA.
+ * Résout une URL `app://focusflow/...` vers un fichier sûr strictement confiné dans `dist/`.
+ * Rejette les encodages invalides, octets nuls et tentatives de path traversal via la
+ * frontière `DIST_DIR + path.sep`, et retombe sur `index.html` pour les routes SPA.
  */
 function resolveDistFile(requestUrl) {
-  const parsed = new URL(requestUrl);
-  let pathname = decodeURIComponent(parsed.pathname);
+  const indexFallback = path.join(DIST_DIR, 'index.html');
+  let parsed;
+  try {
+    parsed = new URL(requestUrl);
+  } catch {
+    return indexFallback;
+  }
+
+  let pathname;
+  try {
+    pathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    return indexFallback;
+  }
+
+  if (pathname.includes('\0') || pathname.includes('\\')) {
+    return indexFallback;
+  }
   if (pathname === '/' || pathname === '') {
     pathname = '/index.html';
   }
-  const normalized = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
-  const candidate = path.resolve(DIST_DIR, `.${normalized}`);
 
-  if (candidate.startsWith(DIST_DIR) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+  const relativePath = pathname.replace(/^\/+/, '');
+  const candidate = path.resolve(DIST_DIR, relativePath);
+  const insideDist = candidate.startsWith(DIST_DIR + path.sep);
+
+  if (insideDist && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
     return candidate;
   }
-  return path.join(DIST_DIR, 'index.html');
+  return indexFallback;
+}
+
+/** Vérifie qu'une URL de navigation interne reste confinée à `app://focusflow` (ou `ELECTRON_START_URL` en dev). */
+function isAllowedNavigationUrl(targetUrl, devUrl) {
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol === 'app:' && parsed.host === 'focusflow') {
+      return true;
+    }
+    if (devUrl) {
+      const parsedDev = new URL(devUrl);
+      if (parsed.origin === parsedDev.origin) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 /** Crée la fenêtre principale sandboxée (`contextIsolation: true`, `nodeIntegration: false`). */
 function createMainWindow() {
+  const devUrl = process.env.ELECTRON_START_URL;
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 820,
@@ -145,7 +197,15 @@ function createMainWindow() {
     return { action: 'deny' };
   });
 
-  const devUrl = process.env.ELECTRON_START_URL;
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedNavigationUrl(targetUrl, devUrl)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(targetUrl)) {
+        void shell.openExternal(targetUrl);
+      }
+    }
+  });
+
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
@@ -172,17 +232,24 @@ app.whenReady().then(() => {
   }
 
   ipcMain.on('focusflow:show-notification', (_event, payload) => {
-    if (payload && typeof payload === 'object') {
-      showDesktopNotification(payload);
-    }
+    if (!payload || typeof payload !== 'object') return;
+    const title = sanitizeNotificationText(payload.title, 120);
+    const body = sanitizeNotificationText(payload.body, 300);
+    const tag = sanitizeNotificationTag(payload.tag);
+    if (!title) return;
+    showDesktopNotification({ title, body, tag });
   });
 
   ipcMain.on('focusflow:schedule-notification', (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
-    const { tag, fireAt, title, body } = payload;
-    if (!tag || typeof fireAt !== 'number' || !title) return;
+    const tag = sanitizeNotificationTag(payload.tag);
+    const title = sanitizeNotificationText(payload.title, 120);
+    const body = sanitizeNotificationText(payload.body, 300);
+    const fireAt = payload.fireAt;
+    if (!tag || !title || typeof fireAt !== 'number' || !Number.isFinite(fireAt)) return;
+    const maxFutureMs = 24 * 60 * 60 * 1000;
+    const delay = Math.min(maxFutureMs, Math.max(0, fireAt - Date.now()));
     clearDesktopNotificationTimer();
-    const delay = Math.max(0, fireAt - Date.now());
     const timerId = setTimeout(() => {
       scheduledNotifications.delete(tag);
       showDesktopNotification({ title, body, tag });
@@ -191,7 +258,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.on('focusflow:cancel-notification', (_event, payload) => {
-    const tag = payload && typeof payload === 'object' ? payload.tag : undefined;
+    const tag =
+      payload && typeof payload === 'object' ? sanitizeNotificationTag(payload.tag) : undefined;
     clearDesktopNotificationTimer(tag);
   });
 
@@ -210,11 +278,10 @@ app.whenReady().then(() => {
 
   createMainWindow();
 
+  // Notifie le renderer via IPC sécurisé plutôt qu'executeJavaScript
   const notifyRendererWake = () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      void mainWindow.webContents
-        .executeJavaScript('window.dispatchEvent(new Event("focusflow:wake"))')
-        .catch(() => {});
+      mainWindow.webContents.send('focusflow:wake');
     }
   };
 

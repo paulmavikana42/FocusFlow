@@ -2,7 +2,7 @@
 
 **FocusFlow** est une application de concentration et de suivi **Pomodoro** conçue pour fonctionner de manière fluide sur **Web**, **PWA mobile** et **Desktop Windows (Electron `.exe`)**.
 
-Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestion de tâches orientée estimation (`1` à `99` blocs), des statistiques interactives adaptatives, une architecture **offline-first** synchronisée avec **Supabase** et un **Coach IA hybride** propulsé par **Gemini (`gemini-4-hydrogen`)** en ligne avec relais analytique local hors-ligne.
+Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, des **ambiances sonores réelles infinies** hors-ligne (Tempête, Salle de classe, Bibliothèque), une gestion de tâches orientée estimation (`1` à `99` blocs), des statistiques interactives adaptatives, une interface **responsive** à animations **GPU fluides** (`transform`/`opacity`), une architecture **offline-first** synchronisée avec **Supabase** et un **Coach IA hybride** propulsé par **Gemini (`gemini-4-hydrogen`)** en ligne avec relais analytique local hors-ligne.
 
 ---
 
@@ -18,7 +18,8 @@ Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestio
   - [3. Stratégie Offline-First & Sync Queue](#3-stratégie-offline-first--sync-queue)
   - [4. Notifications multi-plateformes](#4-notifications-multi-plateformes)
   - [5. Coach IA hybride (Gemini + moteur local)](#5-coach-ia-hybride-gemini--moteur-local)
-  - [6. Thèmes dynamiques, typographie & graphiques](#6-thèmes-dynamiques-typographie--graphiques)
+  - [6. Ambiances sonores réelles & hors-ligne](#6-ambiances-sonores-réelles--hors-ligne)
+  - [7. Design sobre, responsive, popovers & animations GPU](#7-design-sobre-responsive-popovers--animations-gpu)
 - [PWA & Service Worker](#pwa--service-worker)
 - [Application Desktop Windows (Electron)](#application-desktop-windows-electron)
 - [Variables d'environnement](#variables-denvironnement)
@@ -31,13 +32,14 @@ Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestio
 
 | Couche | Technologies | Rôle |
 | :--- | :--- | :--- |
-| **Frontend** | React `19`, TypeScript `7`, Vite `8`, Tailwind CSS `4`, `lucide-react` | Interface SPA réactive, mobile-first et thémable |
-| **Typographie** | `Plus Jakarta Sans` (`font-variant-numeric: tabular-nums`) | Police unique sur tout le projet avec alignement tabulaire des compteurs |
+| **Frontend** | React `19`, TypeScript `7`, Vite `8`, Tailwind CSS `4`, `lucide-react` | Interface SPA réactive, mobile-first, portails viewport-aware et animations GPU CSS |
+| **Typographie** | `Plus Jakarta Sans` (`tabular-nums`) + `JetBrains Mono` | Police principale sur l'UI ; monospace strictement réservé aux touches clavier (`.ff-kbd`) et indices compacts |
+| **Audio ambiant** | Web Audio API + 12 MP3 stéréo CC0 / Domaine Public (`/public/audio/`) | Boucles non répétitives par fenêtrage equal-power et mise en cache PWA `CacheFirst` |
 | **Backend local / Node** | Express `4`, `tsx`, `dotenv` (`server.ts`) | Proxy API `/api/ai-insights`, middleware Vite en dev, serveur statique SPA en prod |
 | **Serverless (Vercel)** | Fonction autonome `api/ai-insights.ts` | Endpoint `POST /api/ai-insights` en production sur Vercel |
 | **IA générative** | `@google/genai` (`gemini-4-hydrogen`, `ThinkingLevel.LOW`) | Coaching structuré en JSON strict en 3 axes |
 | **Cloud & Auth** | `@supabase/supabase-js` `2` (PostgreSQL + RLS + Realtime) | Authentification e-mail/mot de passe et synchro multi-appareils (optionnel : fallback local) |
-| **PWA** | `vite-plugin-pwa` `2` + Workbox + `public/sw-notifications.js` | Cache hors-ligne, installabilité et notifications en arrière-plan |
+| **PWA** | `vite-plugin-pwa` `2` + Workbox + `public/sw-notifications.js` | Cache hors-ligne (app + audio), installabilité et notifications en arrière-plan |
 | **Desktop** | Electron `45` + `electron-builder` `26` | Empaquetage Windows `.exe` (NSIS + portable), protocole `app://`, IPC notifications natives |
 
 ---
@@ -53,6 +55,7 @@ Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestio
 │   ├── main.cjs                    # Processus principal Electron (app://, IPC notifs, powerMonitor)
 │   └── preload.cjs                 # Pont contextBridge sécurisé (window.focusflowDesktop)
 ├── public/
+│   ├── audio/                      # 12 enregistrements réels stéréo (tempête/tonnerre, classe, bibliothèque)
 │   ├── sw-notifications.js         # Script importé dans le Service Worker (planification notifs)
 │   ├── icon.svg                    # Favicon vectoriel
 │   ├── apple-touch-icon.png        # Icône iOS
@@ -63,16 +66,16 @@ Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestio
 │   └── aiInsights.ts               # Handler Gemini partagé utilisé par Express (server.ts)
 ├── src/
 │   ├── components/
-│   │   ├── AboutView.tsx           # Page À propos (hero, cycle interactif synced, piliers, raccourcis)
-│   │   ├── BackgroundWaves.tsx     # Arrière-plan SVG + halos radiaux multi-paliers sans blur()
-│   │   ├── FocusView.tsx           # Minuteur circulaire SVG, mode dropdown et tâches de session
-│   │   ├── HelpTooltip.tsx         # Infobulle (?) via createPortal (hover + pin tactile + Escape)
+│   │   ├── AboutView.tsx           # Page À propos éditoriale (cycle interactif, principes, raccourcis)
+│   │   ├── BackgroundWaves.tsx     # Arrière-plan discret sans blur() lourd
+│   │   ├── FocusView.tsx           # Cadran chronographe 60 graduations, modes segmentés, ambiance (Portal/bottom sheet) & tâches
+│   │   ├── HelpTooltip.tsx         # Infobulle (?) via createPortal + ResizeObserver + origin-aware animation
 │   │   ├── HourglassLogo.tsx       # Logo sablier vectoriel adapté au thème actif
 │   │   ├── LoginScreen.tsx         # Connexion, inscription et réinitialisation de mot de passe
-│   │   ├── OfflineIndicator.tsx    # Bandeau discret affiché uniquement hors-ligne
-│   │   ├── PWAInstallButton.tsx    # Bouton d'install Chromium ou modale guide Safari iOS
+│   │   ├── OfflineIndicator.tsx    # Toast discret affiché uniquement hors-ligne (safe-area responsive)
+│   │   ├── PWAInstallButton.tsx    # Bouton d'install Chromium ou modale guide Safari iOS (createPortal)
 │   │   ├── SettingsView.tsx        # Éditeur brouillon des durées, thèmes, son, notifs et PWA
-│   │   ├── Sidebar.tsx             # Rail latéral desktop (88px) + header/tiroir mobile
+│   │   ├── Sidebar.tsx             # Rail latéral desktop (88px) + header/tiroir mobile animé
 │   │   └── StatsView.tsx           # Vues Mes statistiques & Historique, graphiques scrubbables, Coach IA
 │   ├── hooks/
 │   │   ├── useOnlineStatus.ts      # Écoute réactive de navigator.onLine
@@ -81,24 +84,25 @@ Elle combine un minuteur zéro-dérive indexé sur l'horloge réelle, une gestio
 │   ├── lib/
 │   │   └── supabase.ts             # Client Supabase avec wrapper fetchWithTimeout (5 s)
 │   ├── services/
+│   │   ├── ambientSoundService.ts  # Moteur Web Audio non répétitif (crossfade equal-power, unlock iOS/Chrome)
 │   │   ├── authService.ts          # Auth Supabase + cache local résilient + refresh JWT dédupliqué
 │   │   ├── metricsService.ts       # Cœur données : localStorage, sync queue, stats, Coach IA
 │   │   └── notificationService.ts  # Orchestrateur notifs (Electron > Service Worker > Web API)
 │   ├── utils/
 │   │   ├── sound.ts                # Carillon Web Audio API (2 notes sinusoïdales, zéro asset)
 │   │   └── themes.ts               # Palettes d'accent, hexToRgba() et variables CSS --ff-*
-│   ├── App.tsx                     # Coquille racine : bootstrap cache, sync BG, timer global, shortcuts
-│   ├── index.css                   # Import Tailwind v4, tokens :root, Plus Jakarta Sans & scrollbar
+│   ├── App.tsx                     # Coquille racine : bootstrap cache, sync BG, timer global, audio ambiant, shortcuts
+│   ├── index.css                   # Import Tailwind v4, tokens :root, courbes/animations GPU Apple-style & scrollbar
 │   └── main.tsx                    # Montage React + registerSW() restreint à http(s):
 ├── .env.example                    # Gabarit des variables d'environnement (sans secrets)
 ├── .npmrc                          # legacy-peer-deps=true (requis pour la résolution de deps)
 ├── electron-builder.json           # Config build Windows NSIS + portable -> dist-electron/
-├── index.html                      # Métadonnées PWA/OG, langue fr, font Plus Jakarta Sans
+├── index.html                      # Métadonnées PWA/OG, langue fr, Plus Jakarta Sans & JetBrains Mono
 ├── metadata.json                   # Métadonnées AI Studio
 ├── package.json                    # Scripts npm et dépendances ("type": "module")
 ├── server.ts                       # Serveur Express + Vite dev middleware + static prod dist/
 ├── tsconfig.json                   # Config TypeScript (noEmit, bundler, ES2022)
-└── vite.config.ts                  # Config Vite 8 + Tailwind v4 + VitePWA + Workbox NetworkOnly /api
+└── vite.config.ts                  # Config Vite 8 + Tailwind v4 + VitePWA + Workbox (/api NetworkOnly, /audio CacheFirst)
 ```
 
 ---
@@ -162,6 +166,7 @@ Toutes les clés sont versionnées avec le suffixe `_v1` :
 | `focusflow_ai_insights_v1` | `metricsService.ts` | Dernier `AIInsights` généré (purgé au `logout` / `SIGNED_OUT`) |
 | `focusflow_timer_state_v1` | `usePomodoroTimer.ts` | État instantané du minuteur (`mode`, `isRunning`, `endTimestamp`, `pausedRemainingSeconds`, `activeTaskId`, `completedFocusInCycle`) |
 | `focusflow_fired_notif_tags_v1` | `notificationService.ts` | Tableau borné (30 derniers tags) empêchant les doublons de notifications |
+| `focusflow_ambient_v1` | `ambientSoundService.ts` | Préférence d'ambiance sonore `{ sound, volume }` (`none`, `rain`, `classroom`, `library`) |
 
 ### Tables Supabase (protégées par RLS)
 
@@ -300,17 +305,38 @@ Aucune erreur de configuration ou de quota n'est masquée silencieusement par le
 - `400` : corps JSON invalide ou `totalFocusSessions` manquant.
 - `405` : méthode différente de `POST` / `OPTIONS` (Vercel).
 - `502` : réponse vide/incomplète ou erreur amont Gemini.
-- `503` : `GEMINI_API_KEY` absente (sur Vercel, la réponse liste aussi les noms de variables contenant `GEMINI` et `VERCEL_ENV` pour diagnostiquer rapidement un mauvais nom ou projet).
+- `503` : `GEMINI_API_KEY` absente côté serveur (message générique sans divulguer les variables d'environnement internes).
+- `403` : origine CORS non autorisée.
+- `413` : charge utile supérieure à `8 Ko`.
+- `429` : limite de débit dépassée (`15` requêtes / minute par IP).
 
 > **Note d'architecture importante** : `server/aiInsights.ts` (utilisé par Express) et `api/ai-insights.ts` (fonction Serverless Vercel) contiennent intentionnellement la même logique Gemini. Ce doublon est volontaire car le projet utilise `"type": "module"`, ce qui pose problème à Vercel pour résoudre des imports TypeScript relatifs sans extension hors du dossier `api/`.
 
-### 6. Thèmes dynamiques, typographie & graphiques
+### 6. Ambiances sonores réelles & hors-ligne
 
-- **3 thèmes d'accent** (`src/utils/themes.ts`) : `Violet` (`#7C3AED`), `Nuit Émeraude` (`#10B981`), `Bleu Abysse` (`#3B82F6`), chacun compatible **Mode sombre** (`#09070F`) et **Mode clair** (`#F6F4FF`).
-- **Tokens CSS dynamiques** : injectés sur `document.documentElement` sous forme de variables `--ff-*` (`--ff-bg`, `--ff-card`, `--ff-border`, `--ff-text`, `--ff-text-muted`, `--ff-accent`, etc.).
-- **Police unique** : `Plus Jakarta Sans` appliquée partout (`html, body, button, input, select, textarea`) avec `.font-mono-tabular` (`tabular-nums`) sur tous les minuteurs et KPI.
-- **Dégradés anti-artefacts** : aucun `filter: blur()` lourd ni `filter: drop-shadow()` SVG (qui provoquent du banding). Les halos de `BackgroundWaves.tsx` et `FocusView.tsx` utilisent des dégradés radiaux multi-paliers via `hexToRgba()` et des doubles tracés SVG translucides.
-- **Graphiques interactifs** (`StatsView.tsx`) : barres et courbe lissée Catmull-Rom/Bézier supportant le *scrubbing* continu à la souris et au doigt (`setPointerCapture`, `touch-none`), avec mesure dynamique du conteneur par `ResizeObserver`.
+Implémentées dans `src/services/ambientSoundService.ts` et exposées depuis le sélecteur **Ambiance** de `FocusView.tsx` :
+
+- **12 enregistrements réels stéréo** (CC0 / Domaine Public) hébergés localement dans `/public/audio/` :
+  - **Tempête (`rain`)** : pluie battante et orage réel (`storm_heavy.mp3`, `storm_night.mp3`, `rain_window.mp3`) enrichis de vrais éclairs et coups de tonnerre aléatoires (`thunder_crack.mp3`, `thunder_roll.mp3`, `thunder_distant.mp3`).
+  - **Salle de classe (`classroom`)** : voix et murmures réels de classe (`classroom_main.mp3`, `classroom_murmur.mp3`, `classroom_conv.mp3`).
+  - **Bibliothèque (`library`)** : ambiances calmes stéréo `96 kbps` nettoyées (`library_room.mp3`, `library_hall.mp3`, `library_pages.mp3`).
+- **Lecture infinie non répétitive** : fenêtrage à départs aléatoires et fondus enchaînés *equal-power* (`linearRampToValueAtTime` en 5 paliers, compatible Safari/iOS WebKit sans `setValueCurveAtTime`), accompagnés d'un limiteur doux (`DynamicsCompressorNode`).
+- **Déverrouillage autoplay iOS/Chrome** : `unlock()` est appelé de manière synchrone dès un clic utilisateur ou la touche `Espace` (buffer silencieux 1 échantillon).
+- **Aperçu & synchronisation minuteur** : possibilité de pré-écouter l'ambiance hors session ; pendant un bloc `focus` actif, la lecture se lance et s'arrête automatiquement avec le minuteur et reste continue lors de la navigation entre onglets.
+- **Mise en cache PWA** : chargement paresseux à la sélection puis stockage persistant dans `ambient-audio-cache` (`CacheFirst`, `rangeRequests: true`).
+
+### 7. Design sobre, responsive, popovers & animations GPU
+
+- **Esthétique neutre à élévation unique** (`src/utils/themes.ts`, `src/index.css`) : mode sombre obsidienne (`#0A0A0C`) et mode clair porcelaine (`#F6F7F9`), bordures fines (`--ff-border`), contrôle segmenté des modes, cadran chronographe calibré à 60 graduations et listes plates séparées par `divide-y` (sans halos flous, pilules ni gradients décoratifs).
+- **3 thèmes d'accent** : `Violet` (`#7C3AED`), `Nuit Émeraude` (`#10B981`), `Bleu Abysse` (`#3B82F6`), injectés via variables CSS `--ff-*`.
+- **Typographie hiérarchisée** : `Plus Jakarta Sans` (`tabular-nums`) sur l'ensemble de l'interface ; `JetBrains Mono` strictement réservée aux touches clavier (`.ff-kbd`) et indices numériques compacts.
+- **Responsive intégral & safe areas** : cadran proportionnel (`min(292px, 76vw)`), chiffres fluides (`clamp(44px, 12.5vw, 60px)`), formulaire de tâches adapté dès `360 px`, et respect de `env(safe-area-inset-*)` sur mobiles à encoche.
+- **Popovers et modales viewport-aware (`createPortal`)** :
+  - `HelpTooltip.tsx` : rendu dans `document.body`, double mesure `useLayoutEffect` + `ResizeObserver`, retournement automatique haut/bas, `originX` ancré au déclencheur et marge de sécurité `12 px`.
+  - Sélecteur **Ambiance** (`FocusView.tsx`) : popover clamped via `createPortal` sur desktop/tablette (`>= 640 px`) et **bottom sheet** tactile avec voile assombri et barre de préhension sur mobile (`< 640 px`).
+  - Guide iOS (`PWAInstallButton.tsx`) : modale portée dans `document.body` (fermeture au clic extérieur et touche `Escape`).
+- **Animations fluides style Apple (GPU uniquement)** : courbes `--ff-ease-apple` et `--ff-ease-spring` animant exclusivement `transform` et `opacity` (`.ff-view-enter`, `.ff-popover-enter`, `.ff-sheet-enter`, `.ff-drawer-enter`, `.ff-modal-enter`, `.ff-toast-enter`, `.ff-press`), zéro dépendance externe, avec désactivation automatique sous `prefers-reduced-motion: reduce`.
+- **Graphiques interactifs** (`StatsView.tsx`) : barres et courbe lissée Catmull-Rom/Bézier supportant le *scrubbing* continu à la souris et au doigt (`setPointerCapture`, `touch-none`), avec mesure dynamique par `ResizeObserver`.
 
 ---
 
@@ -325,6 +351,7 @@ Configuré dans `vite.config.ts` via `vite-plugin-pwa` :
   - `navigateFallbackDenylist: [/^\/api\//]`
   - Règle `runtimeCaching` en **`NetworkOnly`** sur `/^\/api\/.*/i`
   *(garantit que le Service Worker ne met jamais en cache `/api/ai-insights` et ne renvoie jamais `index.html` sur une erreur API).*
+- **Ambiances audio** : stratégie `CacheFirst` (`ambient-audio-cache`, `12` entrées, `rangeRequests: true`) sur `/^\/audio\/.*\.mp3(\?.*)?$/i`.
 - **Polices Google** : stratégie `CacheFirst` (1 an).
 - **Enregistrement conditionnel** (`src/main.tsx`) : activé uniquement sur `http:` / `https:` pour ne pas interférer avec le protocole `app://` d'Electron.
 - **Installation** : bouton direct sur navigateurs Chromium (Edge/Chrome) et modale d'instructions *Partager → Sur l'écran d'accueil* sur Safari iOS (`PWAInstallButton.tsx`).
@@ -342,6 +369,14 @@ Configurée dans `electron/main.cjs`, `electron/preload.cjs` et `electron-builde
 - **Notifications natives** : `window.focusflowDesktop` expose `showNotification`, `scheduleNotification` et `cancelNotification` via IPC.
 - **Important pour le Coach IA en desktop** : l'app Electron charge un protocole `app://` sans serveur `/api` local. Pour activer Gemini dans le `.exe`, vous **devez** renseigner `VITE_API_BASE_URL` (ex: `https://votre-app.vercel.app`) avant `npm run build:exe`.
 
+### Sécurité & protection des données
+
+- **API `/api/ai-insights` durcie** (`server.ts`, `server/aiInsights.ts`, `api/ai-insights.ts`) : liste blanche CORS (`ALLOWED_ORIGINS`, origine locale/`app://focusflow`/même hôte), limitation de débit (`15 req / min` par IP), taille maximale du corps JSON fixée à `8 Ko`, validation stricte par liste blanche des 16 métriques numériques (aucune propriété texte inconnue transmise à Gemini), en-têtes `X-Content-Type-Options: nosniff` / `Cache-Control: no-store` et messages d'erreur aseptisés.
+- **En-têtes HTTP & référent** : `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` restrictive et `Cross-Origin-Opener-Policy: same-origin-allow-popups` (compatibles avec l'exécution en iframe).
+- **Étanchéité inter-comptes** : lors d'une déconnexion explicite (`logout` ou `SIGNED_OUT`), toutes les clés locales liées au compte (tâches, sessions, réglages, file de synchro, état du minuteur, tags de notifications, cache IA) sont purgées et les notifications planifiées sont annulées, tout en préservant la tolérance hors-ligne sur simple coupure réseau.
+- **Validation côté client** : bornage systématique des réglages (`sanitizeSettings`) et des tâches (`80` caractères max, `1..99` blocs), et vérification HTTPS (ou `localhost` en dev) de `VITE_API_BASE_URL`.
+- **Electron & Service Worker** : confinement strict de la résolution de fichiers statiques (`DIST_DIR + path.sep`), restriction de navigation (`will-navigate`), notifications IPC via événements natifs (sans `executeJavaScript`), et validation des icônes/tags/horodatages dans `public/sw-notifications.js`.
+
 ---
 
 ## Variables d'environnement
@@ -351,9 +386,10 @@ Définies dans `.env.example` (ne jamais commiter de secrets dans le dépôt) :
 | Variable | Portée | Obligatoire ? | Description |
 | :--- | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | **Serveur uniquement** (`server/aiInsights.ts` & `api/ai-insights.ts`) | Pour le Coach IA Gemini | Clé API Gemini (ne **jamais** préfixer par `VITE_`). Le nom doit être exactement `GEMINI_API_KEY`. |
+| `ALLOWED_ORIGINS` | **Serveur uniquement** (`server.ts` & `api/ai-insights.ts`) | Optionnel | Liste d'origines CORS additionnelles séparées par des virgules (ex: `https://mon-domaine.com`). |
 | `VITE_SUPABASE_URL` | Client (Vite) | Pour Auth & Cloud Sync | URL du projet Supabase (si absent → mode local `localStorage`). |
 | `VITE_SUPABASE_ANON_KEY` | Client (Vite) | Pour Auth & Cloud Sync | Clé publique anonyme Supabase (la sécurité repose sur les politiques RLS). |
-| `VITE_API_BASE_URL` | Client (Vite) | Uniquement Desktop Electron | URL de base du backend hébergeant `/api/ai-insights` (ex: `https://focusflow-ten-khaki.vercel.app`, sans slash final). |
+| `VITE_API_BASE_URL` | Client (Vite) | Uniquement Desktop Electron | URL de base du backend hébergeant `/api/ai-insights` (ex: `https://focusflow-ten-khaki.vercel.app`, sans slash final). Doit utiliser HTTPS (ou HTTP sur `localhost`). |
 
 ---
 
@@ -425,7 +461,9 @@ npm run dev
 | Précision du minuteur, cycles 4:1, Web Worker | `src/hooks/usePomodoroTimer.ts` |
 | Notifications background (Web / PWA / Electron) | `src/services/notificationService.ts`, `public/sw-notifications.js`, `electron/main.cjs`, `electron/preload.cjs` |
 | Connexion, inscription, maintien de session hors-ligne | `src/services/authService.ts`, `src/lib/supabase.ts`, `src/components/LoginScreen.tsx` |
-| Palette de couleurs, mode sombre/clair | `src/utils/themes.ts`, `src/index.css` |
+| Palette de couleurs, mode sombre/clair, animations GPU | `src/utils/themes.ts`, `src/index.css` |
+| Ambiances sonores infinies & pistes audio locales | `src/services/ambientSoundService.ts`, `public/audio/`, `src/components/FocusView.tsx` |
+| Infobulles, popovers & bottom sheet mobile | `src/components/HelpTooltip.tsx`, `src/components/FocusView.tsx`, `src/components/PWAInstallButton.tsx` |
 | Graphiques interactifs et scrubbing tactile | `src/components/StatsView.tsx` |
 | Packaging Windows `.exe` | `electron-builder.json`, `electron/main.cjs`, `electron/preload.cjs` |
 

@@ -1,6 +1,7 @@
 /**
  * @file src/components/HourglassLogo.tsx
- * @description Logo vectoriel sablier de FocusFlow utilisant un dégradé SVG adapté au thème actif.
+ * @description Monogramme géométrique sablier de FocusFlow, tracé au pixel près
+ * sans dégradés excessifs pour une intégration nette sur fond sombre ou clair.
  */
 import React from 'react';
 import { ThemeName } from '../services/metricsService';
@@ -12,45 +13,37 @@ interface HourglassLogoProps {
 }
 
 export const HourglassLogo: React.FC<HourglassLogoProps> = ({
-  size = 28,
+  size = 24,
   themeName = 'Violet',
 }) => {
   const palette = THEME_PALETTES[themeName] ?? THEME_PALETTES.Violet;
-  const gradId = `hg-grad-${themeName.replace(/\s+/g, '')}`;
 
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox="0 0 28 28"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className="shrink-0"
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="2" x2="28" y2="30" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={palette.accentLight} />
-          <stop offset="100%" stopColor={palette.accentDark} />
-        </linearGradient>
-      </defs>
-      <rect x="6" y="3" width="20" height="3" rx="1.5" fill={`url(#${gradId})`} />
-      <rect x="6" y="26" width="20" height="3" rx="1.5" fill={`url(#${gradId})`} />
+      <rect x="5" y="3" width="18" height="2.25" rx="1.125" fill="var(--ff-text)" />
+      <rect x="5" y="22.75" width="18" height="2.25" rx="1.125" fill="var(--ff-text)" />
       <path
-        d="M8.5 6H23.5C23.5 11.2 19.5 14 16 16C19.5 18 23.5 20.8 23.5 26H8.5C8.5 20.8 12.5 18 16 16C12.5 14 8.5 11.2 8.5 6Z"
-        fill={`url(#${gradId})`}
-        fillOpacity="0.28"
-        stroke={`url(#${gradId})`}
-        strokeWidth="2"
+        d="M7.5 5.25H20.5C20.5 9.8 17 12.25 14 14C17 15.75 20.5 18.2 20.5 22.75H7.5C7.5 18.2 11 15.75 14 14C11 12.25 7.5 9.8 7.5 5.25Z"
+        stroke="var(--ff-text)"
+        strokeWidth="1.75"
         strokeLinejoin="round"
+        strokeOpacity="0.88"
       />
       <path
-        d="M11.5 9.5H20.5C19.6 12 17.8 13.8 16 14.8C14.2 13.8 12.4 12 11.5 9.5Z"
-        fill={palette.accentLight}
-      />
-      <path
-        d="M11 25H21C20 22.5 18 21 16 20.5C14 21 12 22.5 11 25Z"
+        d="M10.5 8.5H17.5C16.8 10.6 15.4 11.9 14 12.7C12.6 11.9 11.2 10.6 10.5 8.5Z"
         fill={palette.accent}
+      />
+      <path
+        d="M9.8 21.75H18.2C17.3 19.8 15.7 18.6 14 18.1C12.3 18.6 10.7 19.8 9.8 21.75Z"
+        fill={palette.accentLight}
       />
     </svg>
   );
